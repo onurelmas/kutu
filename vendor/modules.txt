@@ -1,0 +1,26 @@
+# github.com/creack/pty v1.1.21
+## explicit
+github.com/creack/pty
+# github.com/gorilla/websocket v1.5.1
+## explicit
+github.com/gorilla/websocket
+# golang.org/x/crypto v0.19.0
+## explicit
+golang.org/x/crypto/acme
+golang.org/x/crypto/acme/autocert
+golang.org/x/crypto/bcrypt
+golang.org/x/crypto/blowfish
+# golang.org/x/net v0.21.0
+## explicit
+golang.org/x/net/idna
+golang.org/x/net/internal/socks
+golang.org/x/net/proxy
+# golang.org/x/text v0.14.0
+## explicit
+golang.org/x/text/secure/bidirule
+golang.org/x/text/transform
+golang.org/x/text/unicode/bidi
+golang.org/x/text/unicode/norm
+# gopkg.in/yaml.v3 v3.0.1
+## explicit
+gopkg.in/yaml.v3

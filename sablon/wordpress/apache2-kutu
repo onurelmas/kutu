@@ -1,0 +1,11 @@
+#!/bin/sh
+# Apache hemen açılır (sağlık kontrolü geçsin); kurulum arkada veritabanını bekleyerek yapılır.
+set -eu
+rm -f /tmp/kutu-kuruldu
+(
+    while [ ! -f /tmp/kutu-kuruldu ]; do
+        setpriv --reuid=www-data --regid=www-data --clear-groups php /usr/local/share/kutu/kur.php || true
+        [ -f /tmp/kutu-kuruldu ] || sleep 3
+    done
+) &
+exec apache2-foreground

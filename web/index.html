@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kutu</title><link rel="icon" type="image/svg+xml" href="logo.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
+<form id="login"><h1><img class="logo" src="logo.svg" alt="">Kutu</h1><input type="password" id="pw" placeholder="Parola" autofocus><input id="code" autocomplete="one-time-code" placeholder="Doğrulama kodu veya kurtarma kodu" maxlength="13"><button class="primary">Giriş yap</button><span id="loginerr" class="danger" role="alert"></span></form>
+<form id="setup" hidden><h1><img class="logo" src="logo.svg" alt="">Kutu kurulumu</h1>
+  <span id="pst" role="status"></span>
+  <label class="lang">Dil <select data-lang></select></label>
+  <label>Panel parolası (en az 8)<input type="password" id="s1" minlength="8" maxlength="72" required autocomplete="new-password"></label>
+  <label>Parola tekrar<input type="password" id="s2" required autocomplete="new-password"></label>
+  <label>Dış yedek klasörü (isteğe bağlı)<input id="starget" placeholder="/mnt/d/kutu-yedek"></label>
+  <div><button type="button" id="stest">Klasörü test et</button> <span id="tst" role="status"></span></div>
+  <details><summary>Eski sunucudan dönüyorum</summary>
+    <label>Eski yedek klasörü<input id="sold"></label><label>Kurtarma anahtarı<input id="soldkey" type="password" autocomplete="off"></label>
+    <div><button type="button" id="otest">Yedeği test et</button> <span id="ost" role="status"></span></div></details>
+  <button type="button" id="snext" class="primary">Devam: karekod</button>
+  <div id="step2" hidden>
+  <h2>İki adımlı giriş (zorunlu)</h2>
+  <div id="sq"><p>Telefondaki doğrulama uygulamasıyla okut, sonra gösterdiği kodu yaz.</p><p id="sname" class="muted"></p><div id="sqr"></div><code id="skey"></code><input id="scode" inputmode="numeric" maxlength="7" placeholder="6 haneli kod"></div>
+  <button class="primary">Kurulumu tamamla</button><span id="serr" class="danger" role="alert"></span></div></form>
+<div id="panel" hidden>
+  <nav><strong><img class="logo" src="logo.svg" alt="">Kutu</strong>
+    <button data-go="resources">Kaynaklar</button><button data-go="apps">Uygulamalar</button><button data-go="backups">Yedekler</button><button data-go="terminal">Terminal</button><button data-go="log">İşlem kayıtları</button><button data-go="notify">Bildirimler</button><button data-go="settings">Ayarlar</button>
+  </nav>
+  <main>
+    <progress id="bar" max="1" hidden></progress><div id="diskwarn" class="warnbar" role="alert" hidden></div>
+    <div id="need" class="warnbar" role="alert" hidden></div>
+    <pre id="out" aria-live="polite"></pre>
+    <section data-page="app"><header><button id="back">Uygulamalara dön</button></header><p class="muted">Değiştirmek istediğin ayarın üzerine tıkla.</p><div id="detail"></div><h2>Zamanlanmış görevler</h2><p class="muted">Eklemek için yukarıda servisin “Görev ekle” düğmesine bas.</p><div class="scroll"><table id="tasks"></table></div><div id="logbox" hidden><header><h2 id="logname"></h2><input id="logq" placeholder="logda ara"><a id="logdl" download>İndir</a><button id="logclose">Kapat</button></header><pre id="logview"></pre></div><h2>Yedekler</h2><div class="scroll"><table id="appbackups"></table></div></section>
+    <section data-page="resources">
+      <header><h1>Genel durum</h1><div id="ranges" class="actions"><button data-range="1s">1 saat</button><button data-range="24s" aria-pressed="true">24 saat</button><button data-range="7g">7 gün</button><button data-range="30g">30 gün</button></div></header>
+      <div id="meters"></div>
+      <div id="charts"></div>
+      <h2 class="title">Uygulamaların kaynak kullanımı</h2>
+      <div class="scroll"><table id="usage"></table></div>
+      <details><summary>Konteyner ayrıntıları</summary><div class="scroll"><table id="boxes"></table></div></details>
+      <header><h2>Sağlık</h2><button id="healthbtn">Denetle</button></header><div class="scroll"><table id="saglik"></table></div>
+    </section>
+    <section data-page="apps">
+      <div class="app"><header class="flush"><h1>Sistem</h1><button id="startall">Hepsini başlat</button><button id="stopall" class="danger">Güvenle durdur</button></header>
+      <p class="muted">Bilgisayarı kapatmadan önce “Güvenle durdur”a bas. Uygulamalar Kutu yeniden açılınca kendiliğinden başlar.</p></div>
+      <header><h1>Uygulamalar</h1><button id="envopen">Değişkenler</button></header>
+      <form id="env" hidden><input id="eapp" placeholder="uygulama" required><input id="esvc" placeholder="servis" required><input id="ekey" placeholder="DEĞİŞKEN_ADI" required><input id="evalue" type="password" placeholder="değer (boş: sil)" autocomplete="new-password"><button class="primary">Kaydet</button></form>
+      <div id="list"></div>
+      <header><h1>Uygulama kur</h1></header>
+      <div class="app"><h2>Sıkıştırılmış dosyadan kur</h2>
+        <details><summary>Kurulum nasıl olur?</summary>
+          <ol><li>Zip’in içine <code>kutu.yaml</code> koy. Hazır imaj (<code>imaj:</code>) kullanmayan her servis için bir Dockerfile ve kodunu ekle.</li>
+          <li>Zip’i aşağıya bırak. Ad, port ve alan adı sorulur.</li>
+          <li>İstenen izinleri okuyup onayla. Kutu imajı hazırlar, deneme çalıştırması yapar ve uygulamayı açar.</li></ol>
+          <p>Örnek <code>kutu.yaml</code>:</p><pre>ad: merhaba
+servisler:
+  - ad: web
+    port: 8000
+    ram: 128m
+    saglik: /</pre>
+          <p class="muted">Buradan yükleme her zaman yeni uygulama kurar. Güncellemek için uygulama kartındaki “Zip ile güncelle”yi kullan.</p></details>
+        <label id="drop">Zip dosyasını buraya sürükle veya seç<input type="file" id="file" accept=".zip"></label></div>
+      <div class="app"><h2>Hazır şablondan kur</h2><p class="actions"><button data-tpl="wordpress">WordPress</button><button data-tpl="nginx">Web sitesi (nginx)</button><button data-tpl="postgres">PostgreSQL</button><button data-tpl="mariadb">MariaDB</button></p></div>
+    </section>
+    <section data-page="backups">
+      <header><h1>Yedekler</h1><button id="all">Tüm yedekler</button><button id="multi" class="primary" hidden></button><button id="verify">Yedekleri doğrula</button><button id="restoreall">Hepsini geri yükle</button></header>
+      <div class="scroll"><table id="backups"></table></div>
+    </section>
+    <section data-page="terminal">
+      <header><h1>Terminal</h1></header>
+      <div id="hostbox"></div>
+      <p class="muted">Konteyner terminali için Uygulamalar sayfasında servisin “Terminal” düğmesine bas.</p>
+      <form id="host" hidden><input id="hpw" type="password" placeholder="parola" required><input id="hcode" inputmode="numeric" autocomplete="one-time-code" placeholder="yeni kod" maxlength="7" required><button class="danger">Root terminali aç</button></form>
+      <div id="termbox" hidden><div id="bartabs"><div id="tabs"></div><button id="full">Tam ekran</button></div><div id="term"></div></div>
+    </section>
+    <section data-page="log">
+      <header><h1>İşlem kayıtları</h1><button id="audit">Yenile</button></header>
+      <div class="scroll"><table id="events"></table></div>
+    </section>
+    <section data-page="notify">
+      <header><h1>Son bildirimler</h1><button id="noticesbtn">Yenile</button></header>
+      <p class="muted">Çökme, düzelme, yedek hatası, dolan disk ve yüksek CPU/RAM burada görünür. Kanalları Ayarlar &gt; Bildirim kanalları bölümünden tanımla.</p>
+      <div class="scroll"><table id="notices"></table></div>
+    </section>
+    <section data-page="settings">
+      <header><h1>Ayarlar</h1></header>
+      <div class="actions subtabs"><button data-set="genel">Genel</button><button data-set="guvenlik">Güvenlik</button><button data-set="yedek">Yedekleme</button><button data-set="ag">Ağ</button><button data-set="kanal">Bildirim kanalları</button></div>
+      <div data-group="genel" class="app"><p><label class="lang">Dil <select data-lang></select></label></p><p><label>Tema <select id="theme"><option value="">Cihaza göre</option><option value="light">Açık tema</option><option value="dark">Koyu tema</option></select></label></p><p><button id="logout">Çıkış yap</button></p></div>
+      <div data-group="guvenlik" id="set-guvenlik" class="app" hidden></div>
+      <div data-group="yedek" id="set-yedek" class="app" hidden></div>
+      <div data-group="ag" id="set-ag" class="app" hidden></div>
+      <div data-group="kanal" hidden>
+      <article class="app off"><h2>Telefon veya sohbet (webhook)</h2>
+        <p><b>ntfy (en kolayı):</b> telefona “ntfy” uygulamasını kur, “+” ile tahmin edilmesi zor bir konu adına abone ol, buraya <code>https://ntfy.sh/konu-adi</code> yaz. Konu adını bilen herkes mesajları okuyabilir.</p>
+        <p><b>Discord:</b> kanal ayarları → Entegrasyonlar → Webhook oluştur → adresi kopyala.</p>
+        <p><b>Slack:</b> uygulamana “Incoming Webhooks” ekle → kanal seç → adresi kopyala.</p>
+        <div id="nweb"></div></article>
+      <article class="app off"><h2>E-posta</h2>
+        <p>Sunucu <code>smtp.gmail.com:587</code> biçiminde yazılır (587, STARTTLS). Gmail için hesap parolan değil, Google hesabında iki adımlı doğrulama açıkken oluşturulan “uygulama parolası” gerekir.</p>
+        <div id="nmail"></div></article>
+</div>
+    </section>
+  </main>
+</div>
+<dialog id="dlg"><form method="dialog"><h2 id="dt"></h2><p id="dm"></p><div id="dq"></div><div id="df"></div><div class="buttons"><button value="ok" id="dok" class="primary"></button><button value="no" formnovalidate>Vazgeç</button></div></form></dialog>
+<div id="toasts" role="status"></div>
+<script src="xterm.js"></script>
+<script src="qr.js"></script>
+<script src="i18n.js"></script>
+<script src="app.js"></script>

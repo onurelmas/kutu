@@ -1,0 +1,6 @@
+kutud
+yedek/
+*.log
+*.key
+*.pem
+.env
