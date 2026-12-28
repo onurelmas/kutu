@@ -1,4 +1,4 @@
-# Kutu: proje notları (yeni sohbete bu dosyayı ve son kodu ver)
+# Kutu: proje notları
 
 ## Hedef
 Zayıf x64 sunucuyu kullanışlı yapan uygulama. Önce mevcut Linux dağıtımlarına kurulur; kendi Alpine tabanlı dağıtımımız sonraki aşama.
