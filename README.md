@@ -76,6 +76,7 @@ Development happens on WSL Ubuntu under Windows. Other distributions are targete
 ```sh
 git clone https://github.com/onurelmas/kutu.git
 cd kutu
+sudo apt update && sudo apt install -y golang-go
 go build -o kutud .
 sudo sh install.sh
 sh deploy.sh
