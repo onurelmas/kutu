@@ -90,23 +90,31 @@ The script's prompts and most console messages are in Turkish.
 
 ## Initial setup
 
-1. Get the one-time setup link:
-   ```sh
-   sudo kutud kurulum-kodu
-   ```
-2. Open the link in a browser on the server. The certificate is self-signed, so the browser will warn you.
-3. Choose the interface language and set a panel password (at least 8 characters).
-4. Scan the QR code with an authenticator app. Two-step sign-in is mandatory.
-5. Store the **recovery codes** and the **backup recovery key** somewhere outside the server.
-6. Define an external backup folder in Settings.
+`install.sh` opens the setup page for **15 minutes** when the panel is not set up yet.
 
-By default the panel listens only on `https://localhost:8443`. On a headless server you can do the initial setup from your own computer through an SSH tunnel:
+1. Open `https://your-domain/installkutu` (on the server: `https://localhost:8443/installkutu`). With the built-in self-signed certificate the browser will warn you.
+2. Choose the interface language and set a panel password (at least 8 characters).
+3. Scan the QR code with an authenticator app. Two-step sign-in is mandatory.
+4. Store the **recovery codes** and the **backup recovery key** somewhere outside the server.
+5. Define an external backup folder in Settings.
 
-```sh
-ssh -L 8443:localhost:8443 user@server
+After setup, `/installkutu` returns 404 and you sign in at the main address. If the 15 minutes run out, run `install.sh` again or `sudo kutud kurulum-ac`.
+
+> **Warning:** while the window is open, **whoever reaches the page first owns the panel and therefore the server**. Finish setup immediately. If a new installation says it is already set up and you did not do it, upload nothing: reinstall the server, or at least run `sudo kutud sifirla`.
+
+By default the panel listens only on `https://localhost:8443`. To use a domain before setup, put a reverse proxy in front of it and pass the `Host` header unchanged (nginx):
+
+```nginx
+location / {
+    proxy_pass https://127.0.0.1:8443;
+    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
 ```
 
-Then open the link in your own browser. For permanent access from other computers, enable network access for the panel and enter the allowed IP range (e.g. `192.168.1.0/24`).
+Behind a reverse proxy the panel sees every visitor as `127.0.0.1`, so the IP allow list does not apply and the failed sign-in limit is shared by everyone. Without a domain you can use an SSH tunnel: `ssh -L 8443:localhost:8443 user@server`.
 
 ## Your first app
 
@@ -277,7 +285,7 @@ Kutu is meant to be managed from the panel; the console is for initial setup and
 
 | Command | Action |
 |---|---|
-| `kutud kurulum-kodu` | Print the initial setup link |
+| `kutud kurulum-ac` | Open the setup page for 15 minutes |
 | `kutud sifirla` | Reset panel settings; apps and backups are kept |
 | `kutud parola` | Change the panel password |
 | `kutud liste` | List containers |

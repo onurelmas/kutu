@@ -288,6 +288,7 @@ func serve() error {
 	http.Handle("/", http.FileServerFS(static))
 	http.HandleFunc("POST /giris", login)
 	http.HandleFunc("GET /api/durum", status)
+	http.HandleFunc("GET /installkutu", setupPage(static))
 	http.HandleFunc("POST /api/kurulum", setup)
 	http.HandleFunc("GET /api/kaynak", guard(resources))
 	http.HandleFunc("GET /api/bildirimler", guard(recentNotices))

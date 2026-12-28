@@ -3,6 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kutu</title><link rel="icon" type="image/svg+xml" href="logo.svg"><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="style.css">
 <form id="login"><h1><img class="logo" src="logo.svg" alt="">Kutu</h1><input type="password" id="pw" placeholder="Parola" autofocus><input id="code" autocomplete="one-time-code" placeholder="Doğrulama kodu veya kurtarma kodu" maxlength="13"><button class="primary">Giriş yap</button><span id="loginerr" class="danger" role="alert"></span></form>
+<form id="notready" hidden><h1><img class="logo" src="logo.svg" alt="">Kutu</h1><p id="notreadymsg"></p></form>
 <form id="setup" hidden><h1><img class="logo" src="logo.svg" alt="">Kutu kurulumu</h1>
   <span id="pst" role="status"></span>
   <label class="lang">Dil <select data-lang></select></label>

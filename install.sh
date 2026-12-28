@@ -88,3 +88,5 @@ SERVICE
 else echo "Desteklenmeyen servis yöneticisi."; exit 1
 fi
 echo "Kurulum tamam."
+# Panel henüz kurulmadıysa kurulum sayfasını 15 dakika açar (kuruluysa komut reddeder)
+/usr/local/bin/kutud kurulum-ac 2>/dev/null || true

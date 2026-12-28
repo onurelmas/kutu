@@ -56,6 +56,7 @@ sudo systemctl enable --now kutu-kapanis
 say 6 "Panelin açılması bekleniyor"
 if up; then
     printf '\nPanel hazır: https://localhost:8443\n'
+    sudo $BIN kurulum-ac 2>/dev/null || true
     exit 0
 fi
 printf '\nYeni sürüm açılmadı. Hata kaydı:\n'

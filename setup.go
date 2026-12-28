@@ -1,42 +1,74 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-var codeFile = dataDir + "/kurulum-kodu"
+var windowFile = dataDir + "/kurulum-penceresi"
 
-// setupCode: ilk kurulum bağlantısını yazdırır. Panel ağdan önce davranan biri
-// tarafından sahiplenilemesin diye kurulum bu tek kullanımlık kodu ister.
-func setupCode() error {
+const setupWindow = 15 * time.Minute
+
+// openSetup: ilk kurulum sayfasını (/installkutu) sınırlı süre açar. Bu sürede
+// sayfaya ilk gelen paneli sahiplenir; süre dolunca ya da kurulum bitince kapanır.
+func openSetup() error {
 	if exists(passFile) {
 		return errors.New("Kutu zaten kurulu. Baştan kurmak için: sudo kutud sifirla")
-	}
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return err
 	}
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(codeFile, []byte(hex.EncodeToString(b)), 0600); err != nil {
+	end := time.Now().Add(setupWindow).Unix()
+	if err := os.WriteFile(windowFile, []byte(strconv.FormatInt(end, 10)), 0600); err != nil {
 		return err
 	}
-	fmt.Println("Kurulumu tarayıcıda tamamla: https://localhost:8443/#kurulum/" + hex.EncodeToString(b))
+	fmt.Println("Kurulum sayfası 15 dakika açık. Hemen tamamlayın: https://ALAN-ADINIZ/installkutu (sunucuda: https://localhost:8443/installkutu)")
 	return nil
+}
+
+func setupOpen() bool {
+	b, err := os.ReadFile(windowFile)
+	if err != nil || exists(passFile) {
+		return false
+	}
+	end, err := strconv.ParseInt(string(b), 10, 64)
+	return err == nil && time.Now().Unix() < end
+}
+
+// setupPage: kurulumdan sonra bu adres yoktur
+func setupPage(files fs.FS) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if exists(passFile) {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFileFS(w, r, files, "index.html")
+	}
+}
+
+// setupAllowed: kurulum istekleri aynı kaynaktan ve pencere açıkken kabul edilir
+func setupAllowed(w http.ResponseWriter, r *http.Request) bool {
+	switch {
+	case !sameOrigin(r):
+		http.Error(w, "kaynak reddedildi: ters proxy kullanıyorsanız Host başlığını olduğu gibi iletin", 403)
+	case exists(passFile):
+		http.Error(w, "Kutu zaten kurulu, ana adresten giriş yapın", 403)
+	case !setupOpen():
+		http.Error(w, "kurulum süresi doldu, dokümanlara bakın", 403)
+	default:
+		return true
+	}
+	return false
 }
 
 // reset: unutulan parola için. Uygulamalara ve yedeklere dokunmaz.
@@ -47,7 +79,7 @@ func reset() error {
 		}
 	}
 	record("konsol", "ayarlar sıfırlandı", "")
-	return setupCode()
+	return openSetup()
 }
 
 func savePassword(p string) error {
@@ -91,37 +123,24 @@ func self(stdin string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// local: istek bu bilgisayardan ve localhost adıyla mı geliyor. Öyleyse ilk kurulum
-// kod istemez; panel ağa açılırsa uzaktan kurulum yine tek kullanımlık kod ister.
-func local(r *http.Request) bool {
-	ip := net.ParseIP(clientIP(r))
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-	}
-	return ip != nil && ip.IsLoopback() && (host == "localhost" || host == "127.0.0.1" || host == "::1")
-}
-
 func status(w http.ResponseWriter, r *http.Request) {
-	json.NewEncoder(w).Encode(map[string]any{"kurulu": exists(passFile), "kodGerekli": !local(r), "saat": time.Now().Unix()})
+	json.NewEncoder(w).Encode(map[string]any{"kurulu": exists(passFile), "kurulumAcik": setupOpen(), "saat": time.Now().Unix()})
 }
 
 func setup(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !sameOrigin(r) {
-		http.Error(w, "kaynak reddedildi", 403)
+		http.Error(w, "kaynak reddedildi: ters proxy kullanıyorsanız Host başlığını olduğu gibi iletin", 403)
 		return
 	}
 	if !reserve(ip) {
 		http.Error(w, "çok fazla deneme, 5 dakika bekle", 429)
 		return
 	}
+	// Kilit, denetim ile parola kaydı arasına ikinci bir kurulumun girmesini önler
 	setupMu.Lock()
 	defer setupMu.Unlock()
-	want, err := os.ReadFile(codeFile)
-	code := err == nil && subtle.ConstantTimeCompare(want, []byte(r.PostFormValue("kurulum"))) == 1
-	if exists(passFile) || (!local(r) && !code) {
-		http.Error(w, "Kurulum yapılamıyor. Kutu zaten kurulu olabilir (sayfayı yenile) ya da kurulumu Kutu'nun çalıştığı bilgisayardan https://localhost:8443 adresinde açmalısın.", 403)
+	if !setupAllowed(w, r) {
 		return
 	}
 	pass, secret := r.PostFormValue("parola"), r.PostFormValue("anahtar")
@@ -135,7 +154,7 @@ func setup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	os.Remove(codeFile)
+	os.Remove(windowFile)
 	record(ip, "ilk kurulum", "")
 	codes, err := newRecovery()
 	warning := ""
@@ -159,10 +178,7 @@ func setup(w http.ResponseWriter, r *http.Request) {
 
 // setupTest: kurulum ekranındaki "Test et" düğmesi
 func setupTest(w http.ResponseWriter, r *http.Request) {
-	want, err := os.ReadFile(codeFile)
-	code := err == nil && subtle.ConstantTimeCompare(want, []byte(r.PostFormValue("kurulum"))) == 1
-	if !sameOrigin(r) || exists(passFile) || (!local(r) && !code) {
-		http.Error(w, "izin yok", 403)
+	if !setupAllowed(w, r) {
 		return
 	}
 	var err2 error

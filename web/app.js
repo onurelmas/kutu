@@ -16,8 +16,12 @@ async function refresh() {
 }
 async function update() {
   const r = await fetch('/api/apps');
-  const fresh = !r.ok && !(await (await fetch('/api/durum')).json()).kurulu;
-  $('login').hidden = r.ok || fresh; $('setup').hidden = !fresh; $('panel').hidden = !r.ok;
+  const state = r.ok ? {kurulu: true} : await (await fetch('/api/durum')).json();
+  // Kurulum formu yalnızca /installkutu adresinde ve süre açıkken görünür
+  const form = !state.kurulu && location.pathname === '/installkutu' && state.kurulumAcik;
+  $('login').hidden = r.ok || !state.kurulu; $('setup').hidden = !form; $('panel').hidden = !r.ok;
+  $('notready').hidden = state.kurulu || form;
+  $('notreadymsg').textContent = location.pathname === '/installkutu' ? 'Kurulum süresi doldu. Dokümanlara bakınız.' : 'Önce kurulumu yapınız. Kurulum için dokümanlara bakınız.';
   if (!r.ok) { clearTimeout(timer); closeSession(); return; }
   const data = await r.json();
   const pct = Number(r.headers.get('X-Disk'));
@@ -186,7 +190,7 @@ function show(page) {
   if (![...document.querySelectorAll('[data-page]')].some(s => s.dataset.page === page)) page = 'resources';
   for (const s of document.querySelectorAll('[data-page]')) s.hidden = s.dataset.page !== page;
   for (const b of document.querySelectorAll('[data-go]')) b.toggleAttribute('aria-current', b.dataset.go === page);
-  if (!(location.hash.startsWith('#kurulum/') && !$('setup').dataset.done)) history.replaceState(null, '', '#' + page + (page === 'app' ? '/' + detail : ''));
+  if (location.pathname !== '/installkutu') history.replaceState(null, '', '#' + page + (page === 'app' ? '/' + detail : ''));
 }
 function row(a, b = '') {
   const tr = document.createElement('tr');
@@ -528,7 +532,6 @@ for (const b of document.querySelectorAll('[data-set]')) b.onclick = () => {
 document.querySelector('[data-set="genel"]').setAttribute('aria-pressed', 'true');
 
 // İlk kurulum ve ayarlar
-const setupKey = page === 'kurulum' ? name : '';
 function newSecret() {
   const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   return [...crypto.getRandomValues(new Uint8Array(32))].map(b => abc[b % 32]).join('');
@@ -556,11 +559,11 @@ $('setup').onsubmit = async e => {
   if (!checkPass() || $('step2').hidden) return;
   $('serr').textContent = 'Kuruluyor...';
   const r = await fetch('/api/kurulum', {method: 'POST', body: new URLSearchParams({
-    kurulum: setupKey, parola: $('s1').value, anahtar: secret, kod: $('scode').value, hedef: $('starget').value, eski: $('sold').value, eskianahtar: $('soldkey').value})});
+    parola: $('s1').value, anahtar: secret, kod: $('scode').value, hedef: $('starget').value, eski: $('sold').value, eskianahtar: $('soldkey').value})});
   if (!r.ok) { $('serr').textContent = await r.text(); return; }
   const done = await r.json();
   if (done.kodlar) await showCodes(done.kodlar);
-  $('setup').reset(); $('setup').dataset.done = '1'; sessionStorage.removeItem('setup2fa'); show('resources'); await refresh();
+  $('setup').reset(); history.replaceState(null, '', '/'); sessionStorage.removeItem('setup2fa'); show('resources'); await refresh();
   $('loginerr').textContent = done.uyari || 'Kurulum tamam. Telefonda yeni bir kod belirince giriş yap.';
 };
 async function prefs() {
@@ -746,7 +749,7 @@ function checkPass() {
 async function testTarget() {
   const hedef = $('starget').value;
   if (!hedef) { $('tst').textContent = ''; return true; }
-  const r = await fetch('/api/kurulum-test', {method: 'POST', body: new URLSearchParams({kurulum: setupKey, hedef})});
+  const r = await fetch('/api/kurulum-test', {method: 'POST', body: new URLSearchParams({hedef})});
   return mark('tst', r.ok, r.ok ? 'Klasöre yazılabiliyor' : await r.text());
 }
 $('s1').oninput = $('s2').oninput = () => { checkPass(); $('step2').hidden = true; $('snext').hidden = false; };
@@ -863,7 +866,7 @@ async function testOld() {
   const hedef = $('sold').value, anahtar = $('soldkey').value.trim();
   if (!hedef && !anahtar) { $('ost').textContent = ''; return true; }
   if (!hedef || !anahtar) return mark('ost', false, 'Klasör ve anahtar birlikte gerekli');
-  const r = await fetch('/api/kurulum-test', {method: 'POST', body: new URLSearchParams({kurulum: setupKey, hedef, anahtar})});
+  const r = await fetch('/api/kurulum-test', {method: 'POST', body: new URLSearchParams({hedef, anahtar})});
   return mark('ost', r.ok, r.ok ? 'Yedek açıldı' : await r.text());
 }
 $('otest').onclick = testOld;

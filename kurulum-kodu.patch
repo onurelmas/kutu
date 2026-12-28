@@ -1,0 +1,116 @@
+diff --git a/setup.go b/setup.go
+index 33ac004..c6d6e8e 100644
+--- a/setup.go
++++ b/setup.go
+@@ -7,7 +7,6 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+-	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -91,25 +90,26 @@ func self(stdin string, args ...string) (string, error) {
+ 	return string(out), nil
+ }
+ 
+-// local: istek bu bilgisayardan ve localhost adıyla mı geliyor. Öyleyse ilk kurulum
+-// kod istemez; panel ağa açılırsa uzaktan kurulum yine tek kullanımlık kod ister.
+-func local(r *http.Request) bool {
+-	ip := net.ParseIP(clientIP(r))
+-	host, _, err := net.SplitHostPort(r.Host)
+-	if err != nil {
+-		host = r.Host
+-	}
+-	return ip != nil && ip.IsLoopback() && (host == "localhost" || host == "127.0.0.1" || host == "::1")
++// codeOK: ilk kurulum her zaman tek kullanımlık kod ister. "Bağlantı localhost'tan geliyor"
++// güvencesi yoktur: aynı makinedeki ters proxy herkesi 127.0.0.1 gibi gösterir.
++func codeOK(r *http.Request) bool {
++	want, err := os.ReadFile(codeFile)
++	return err == nil && len(want) > 0 && subtle.ConstantTimeCompare(want, []byte(r.PostFormValue("kurulum"))) == 1
+ }
+ 
++const (
++	originMsg = "kaynak reddedildi: tarayıcıdaki adres sunucunun gördüğü adresle aynı değil. Ters proxy kullanıyorsanız Host başlığını olduğu gibi iletin"
++	codeMsg   = "kurulum kodu eksik ya da geçersiz. Sunucuda 'sudo kutud kurulum-kodu' çalıştırın ve adresin sonuna çıkan #kurulum/KOD kısmını ekleyip sayfayı yenileyin"
++)
++
+ func status(w http.ResponseWriter, r *http.Request) {
+-	json.NewEncoder(w).Encode(map[string]any{"kurulu": exists(passFile), "kodGerekli": !local(r), "saat": time.Now().Unix()})
++	json.NewEncoder(w).Encode(map[string]any{"kurulu": exists(passFile), "kodGerekli": true, "saat": time.Now().Unix()})
+ }
+ 
+ func setup(w http.ResponseWriter, r *http.Request) {
+ 	ip := clientIP(r)
+ 	if !sameOrigin(r) {
+-		http.Error(w, "kaynak reddedildi", 403)
++		http.Error(w, originMsg, 403)
+ 		return
+ 	}
+ 	if !reserve(ip) {
+@@ -118,10 +118,12 @@ func setup(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	setupMu.Lock()
+ 	defer setupMu.Unlock()
+-	want, err := os.ReadFile(codeFile)
+-	code := err == nil && subtle.ConstantTimeCompare(want, []byte(r.PostFormValue("kurulum"))) == 1
+-	if exists(passFile) || (!local(r) && !code) {
+-		http.Error(w, "Kurulum yapılamıyor. Kutu zaten kurulu olabilir (sayfayı yenile) ya da kurulumu Kutu'nun çalıştığı bilgisayardan https://localhost:8443 adresinde açmalısın.", 403)
++	if exists(passFile) {
++		http.Error(w, "Kutu zaten kurulu, sayfayı yenileyin", 403)
++		return
++	}
++	if !codeOK(r) {
++		http.Error(w, codeMsg, 403)
+ 		return
+ 	}
+ 	pass, secret := r.PostFormValue("parola"), r.PostFormValue("anahtar")
+@@ -159,10 +161,15 @@ func setup(w http.ResponseWriter, r *http.Request) {
+ 
+ // setupTest: kurulum ekranındaki "Test et" düğmesi
+ func setupTest(w http.ResponseWriter, r *http.Request) {
+-	want, err := os.ReadFile(codeFile)
+-	code := err == nil && subtle.ConstantTimeCompare(want, []byte(r.PostFormValue("kurulum"))) == 1
+-	if !sameOrigin(r) || exists(passFile) || (!local(r) && !code) {
+-		http.Error(w, "izin yok", 403)
++	switch {
++	case !sameOrigin(r):
++		http.Error(w, originMsg, 403)
++		return
++	case exists(passFile):
++		http.Error(w, "Kutu zaten kurulu, sayfayı yenileyin", 403)
++		return
++	case !codeOK(r):
++		http.Error(w, codeMsg, 403)
+ 		return
+ 	}
+ 	var err2 error
+diff --git a/setup_test.go b/setup_test.go
+new file mode 100644
+index 0000000..12558ff
+--- /dev/null
++++ b/setup_test.go
+@@ -0,0 +1,23 @@
++package main
++
++import (
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++// Saldırı: ters proxy arkasında 127.0.0.1 görünen ve Origin'i taklit eden istek kodsuz geçemez
++func TestSetupNeedsCode(t *testing.T) {
++	old := codeFile
++	codeFile = t.TempDir() + "/yok"
++	defer func() { codeFile = old }()
++	r := httptest.NewRequest("POST", "https://127.0.0.1:8443/api/kurulum-test", strings.NewReader("hedef=/tmp/x"))
++	r.RemoteAddr = "127.0.0.1:5000"
++	r.Header.Set("Origin", "https://127.0.0.1:8443")
++	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++	w := httptest.NewRecorder()
++	setupTest(w, r)
++	if w.Code != 403 {
++		t.Fatal("kodsuz istek kabul edildi: ", w.Code)
++	}
++}

@@ -2,7 +2,7 @@
 
 ## Kurulum
 1. `go build -o kutud .` ile derleyin ve `sudo sh install.sh` çalıştırın (geliştirme makinesinde `sh deploy.sh`).
-2. `sudo kutud kurulum-kodu` çıktısındaki bağlantıyı açın; parola ve iki adımlı girişi kurun.
+2. 15 dakika içinde `/installkutu` adresini açın; parola ve iki adımlı girişi kurun. Süre dolarsa: `sudo kutud kurulum-ac`.
 3. Kurtarma kodlarını ve yedek kurtarma anahtarını sunucunun dışında saklayın.
 4. Ayarlar'dan dış yedek klasörü tanımlayın.
 

@@ -20,8 +20,8 @@ func main() {
 	}
 	var err error
 	switch {
-	case os.Args[1] == "kurulum-kodu":
-		err = setupCode()
+	case os.Args[1] == "kurulum-ac":
+		err = openSetup()
 	case os.Args[1] == "kapat":
 		err = shutdownAll()
 	case os.Args[1] == "ac":

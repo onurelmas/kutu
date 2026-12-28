@@ -116,3 +116,4 @@ Windows + WSL Ubuntu, klasör ~/kutu, `sh deploy.sh`. Sayfa yalnızca https://lo
 - 0.54.0 — 15 arayüz dili (ana metinler), kurulumda ve Ayarlar > Genel’de dil seçimi, Arapça için sağdan sola. Go ile derlenmeden ve tarayıcıda denenmeden teslim edildi.
 - 0.55–0.56 — panel metinleri ve durum/ilerleme mesajlarının İngilizcesi; diğer dillerde yedek dil. Hata mesajları ve bildirimler Türkçe kaldı. Go ile derlenmeden ve tarayıcıda denenmeden teslim edildi.
 - 0.57.0 — sunucu hata, sağlık ve izin metinlerinin İngilizcesi (panelde). Diğer 13 dil yedek olarak İngilizce gösterir. Go ile derlenmeden ve tarayıcıda denenmeden teslim edildi.
+- 0.58.0 — ilk kurulum /installkutu adresinde, 15 dakikalık pencereyle ve kodsuz; kurulumdan sonra sayfa 404 döner. Tek kullanımlık kurulum kodu kaldırıldı.

@@ -88,23 +88,31 @@ Betik kurulu bir sistemde yeniden çalıştırılırsa ayarları korumayı ya da
 
 ## İlk yapılandırma
 
-1. Tek kullanımlık kurulum bağlantısını alın:
-   ```sh
-   sudo kutud kurulum-kodu
-   ```
-2. Bağlantıyı sunucunun kendi tarayıcısında açın. Sertifika kendinden imzalı olduğu için tarayıcı uyarı verir.
-3. Arayüz dilini seçin ve panel parolasını belirleyin (en az 8 karakter).
-4. Karekodu bir doğrulama uygulamasıyla okutun. İki adımlı giriş zorunludur.
-5. **Kurtarma kodlarını** ve **yedek kurtarma anahtarını** sunucunun dışında saklayın.
-6. Ayarlar'dan bir dış yedek klasörü tanımlayın.
+Panel henüz kurulmadıysa `install.sh` kurulum sayfasını **15 dakika** açar.
 
-Panel varsayılan olarak yalnızca `https://localhost:8443` adresinde dinler. Ekransız bir sunucuda ilk kurulumu kendi bilgisayarınızdan SSH tüneliyle yapabilirsiniz:
+1. `https://alanadiniz/installkutu` adresini açın (sunucuda: `https://localhost:8443/installkutu`). Kendinden imzalı sertifikada tarayıcı uyarı verir.
+2. Arayüz dilini seçin ve panel parolasını belirleyin (en az 8 karakter).
+3. Karekodu bir doğrulama uygulamasıyla okutun. İki adımlı giriş zorunludur.
+4. **Kurtarma kodlarını** ve **yedek kurtarma anahtarını** sunucunun dışında saklayın.
+5. Ayarlar'dan bir dış yedek klasörü tanımlayın.
 
-```sh
-ssh -L 8443:localhost:8443 kullanici@sunucu
+Kurulumdan sonra `/installkutu` 404 döner, giriş ana adresten yapılır. 15 dakika dolarsa `install.sh`'i yeniden çalıştırın ya da `sudo kutud kurulum-ac` yazın.
+
+> **Uyarı:** pencere açıkken **sayfaya ilk ulaşan kişi panelin, dolayısıyla sunucunun sahibi olur.** Kurulumu hemen tamamlayın. Yeni bir kurulum "zaten kurulu" diyorsa ve bunu siz yapmadıysanız hiçbir şey yüklemeyin: sunucuyu yeniden kurun ya da en azından `sudo kutud sifirla` çalıştırın.
+
+Panel varsayılan olarak yalnızca `https://localhost:8443` adresinde dinler. Kurulumdan önce alan adı kullanmak için önüne ters proxy koyun ve `Host` başlığını olduğu gibi iletin (nginx):
+
+```nginx
+location / {
+    proxy_pass https://127.0.0.1:8443;
+    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
 ```
 
-Sonra bağlantıyı kendi tarayıcınızda açın. Başka bilgisayarlardan sürekli erişim için panelin ağ ayarını açın ve izinli IP aralığını yazın (ör. `192.168.1.0/24`).
+Ters proxy arkasında panel herkesi `127.0.0.1` olarak görür: izinli IP listesi işlemez ve hatalı giriş sınırı herkes için ortaktır. Alan adı yoksa SSH tüneli kullanabilirsiniz: `ssh -L 8443:localhost:8443 kullanici@sunucu`.
 
 ## İlk uygulama
 
@@ -273,7 +281,7 @@ Yönetim panelden yapılacak şekilde tasarlanmıştır. Konsol ilk kurulum ve k
 
 | Komut | İşlev |
 |---|---|
-| `kutud kurulum-kodu` | İlk kurulum bağlantısını yazdırır |
+| `kutud kurulum-ac` | Kurulum sayfasını 15 dakika açar |
 | `kutud sifirla` | Panel ayarlarını sıfırlar; uygulamalar ve yedekler kalır |
 | `kutud parola` | Panel parolasını değiştirir |
 | `kutud liste` | Konteynerleri listeler |

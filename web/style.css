@@ -61,8 +61,8 @@ progress::-webkit-progress-bar{background:var(--soft)}progress::-webkit-progress
 #logview{height:320px;background:#000;color:#ddd}
 .warnbar{border:1px solid var(--bad);color:var(--bad);border-radius:12px;padding:12px;margin-bottom:14px;font-weight:600}
 
-#login,#setup{display:grid;gap:12px;margin:12vh auto;max-width:340px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px}
-#setup{max-width:420px;margin-top:6vh}#login h1,#setup h1{text-align:center;margin:0 0 6px}#setup label,#sq{display:grid;gap:5px}
+#login,#setup,#notready{display:grid;gap:12px;margin:12vh auto;max-width:340px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px}
+#setup{max-width:420px;margin-top:6vh}#login h1,#setup h1,#notready h1{text-align:center;margin:0 0 6px}#setup label,#sq{display:grid;gap:5px}
 .qr{width:200px;height:200px;background:#fff;padding:12px;border-radius:8px}
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(420px,92vw);max-height:90vh;overflow:auto}dialog::backdrop{background:#0009;backdrop-filter:blur(3px)}
 dialog form,#df,#df label,#step2{display:grid;gap:8px;justify-content:stretch}.buttons{display:flex;flex-direction:row-reverse;gap:8px}
@@ -75,8 +75,8 @@ dialog form,#df,#df label,#step2{display:grid;gap:8px;justify-content:stretch}.b
 #bartabs{display:flex;gap:6px;padding:6px;background:var(--card)}#tabs{display:flex;gap:6px;overflow-x:auto;margin-right:auto}
 .tab{display:flex;white-space:nowrap;border-bottom:2px solid transparent}.tab.on{border-color:var(--tape)}.tab button{border:0}
 #term{flex:1;min-height:0;position:relative}.screen{position:absolute;inset:6px;overflow:hidden}
-@media(max-width:700px){nav strong{display:none}#login,#setup{margin:16px auto}}
-.logo{width:28px;height:28px;vertical-align:middle;margin-right:8px}#login .logo,#setup .logo{display:block;width:56px;height:56px;margin:0 auto 10px}
+@media(max-width:700px){nav strong{display:none}#login,#setup,#notready{margin:16px auto}}
+.logo{width:28px;height:28px;vertical-align:middle;margin-right:8px}#login .logo,#setup .logo,#notready .logo{display:block;width:56px;height:56px;margin:0 auto 10px}
 @media(max-width:700px){nav strong{display:block;margin-right:4px;font-size:0;padding:0}}
 #meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}#meters>div{display:grid;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
 .title{margin:20px 0 10px}details{margin:8px 0}summary{cursor:pointer}header.flush{margin:0}pre{overflow:auto;background:var(--soft);border-radius:8px;padding:10px}.subtabs{margin-bottom:12px}
