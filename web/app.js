@@ -277,6 +277,24 @@ async function cmd(komut, ad) {
   const r = await stream('/api/komut', new URLSearchParams({komut, ad}), names[komut]);
   if (r.ok && komut === 'sil') show('apps');
 }
+async function leftovers() {
+  const r = await fetch('/api/kalinti');
+  if (!r.ok) { toast(await r.text(), true); return; }
+  const list = await r.json();
+  $('leftovers').replaceChildren(...(list.length ? list.map(k => {
+    const tr = row(k.ad, k.birimler.join(', '));
+    const b = button('Kalıcı olarak sil', () => removeLeftover(k));
+    b.className = 'danger';
+    tr.lastChild.append(b);
+    return tr;
+  }) : [row('Kalıntı veri yok.')]));
+}
+async function removeLeftover(k) {
+  if (!await strong(k.ad + ' verisi kalıcı olarak silinsin mi?', 'Şu veri birimleri silinecek ve geri alınamaz: ' + k.birimler.join(', '), 'Sil')) return;
+  await stream('/api/kalinti', new URLSearchParams({ad: k.ad}), 'Veri silme');
+  leftovers();
+}
+$('leftbtn').onclick = leftovers;
 async function backups(ad, target = 'backups') {
   const r = await fetch('/api/yedekler?ad=' + ad);
   if (!r.ok) { $('out').textContent = await r.text(); return; }

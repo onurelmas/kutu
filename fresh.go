@@ -56,6 +56,11 @@ func freshLeft(session string) int {
 
 func level(r *http.Request) int {
 	switch r.URL.Path {
+	case "/api/kalinti":
+		if r.Method == "GET" {
+			return levelFree
+		}
+		return levelOnce // veri kalıcı olarak silinir
 	case "/api/geri-yukle", "/api/kurtar", "/api/parola", "/api/kapat", "/api/disa-aktar", "/terminal":
 		return levelOnce
 	case "/api/kopya", "/api/sablon", "/api/ayarla", "/api/env", "/api/sinirla":

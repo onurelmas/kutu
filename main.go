@@ -74,6 +74,8 @@ func main() {
 		err = upload(os.Args[2], os.Args[3], os.Args[4])
 	case len(os.Args) == 3 && os.Args[1] == "disa-aktar":
 		err = withLock(func() error { return export(os.Args[2]) })
+	case len(os.Args) == 3 && os.Args[1] == "kalinti-sil":
+		err = withLock(func() error { return removeLeftover(os.Args[2]) })
 	case len(os.Args) == 3:
 		err = command(os.Args[1], os.Args[2])
 	default:

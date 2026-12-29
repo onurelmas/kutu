@@ -335,6 +335,8 @@ func serve() error {
 		}
 		run(w, c, r.FormValue("ad"))
 	}))
+	http.HandleFunc("GET /api/kalinti", guard(leftoverList))
+	http.HandleFunc("POST /api/kalinti", guard(func(w http.ResponseWriter, r *http.Request) { run(w, "kalinti-sil", r.FormValue("ad")) }))
 	http.HandleFunc("GET /api/yedekler", guard(func(w http.ResponseWriter, r *http.Request) {
 		ad := r.URL.Query().Get("ad")
 		if ad != "" && !nameRe.MatchString(ad) {
