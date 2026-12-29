@@ -895,13 +895,13 @@ $('restoreall').onclick = async () => {
 };
 // WordPress: hatalı girişte pencere yazılanlarla yeniden açılır
 async function wordpress() {
-  const fields = [['ad', 'Uygulama adı', 'wordpress'], ['port', 'Port', '8200', 'number'], ['alan', 'Alan adı (isteğe bağlı)', ''],
+  const fields = [['ad', 'Uygulama adı', 'wordpress'], ['port', 'Port', '8200', 'number'], ['alan', 'Alan adı (siteye gireceğin adres, örn. ornek.com)', ''],
     ['baslik', 'Site başlığı', ''], ['dil', 'Site dili', 'tr_TR'], ['kullanici', 'Yönetici kullanıcı adı', ''], ['eposta', 'Yönetici e-postası', '', 'email'],
     ['parola', 'Yönetici parolası (en az 12)', '', 'password'], ['parola2', 'Yönetici parolası tekrar', '', 'password'],
     ['dbparola', 'Veritabanı parolası (boş: rastgele)', '', 'password'], ['rootparola', 'Veritabanı root parolası (boş: rastgele)', '', 'password']];
   let v;
   for (;;) {
-    v = await ask('WordPress kur', 'WordPress ve MariaDB birlikte kurulur. Alan adı yazarsan site o adla herkese açılır.', 'Kur', fields);
+    v = await ask('WordPress kur', 'WordPress ve MariaDB birlikte kurulur. Siteye bir alan adıyla gireceksen (Cloudflare Tunnel dahil) alan adını yaz; boş bırakırsan site yalnızca localhost adresinde çalışır.', 'Kur', fields);
     if (!v) return;
     const bad = !v.baslik.trim() ? 'Site başlığı boş olamaz' : v.kullanici.length < 3 ? 'Yönetici adı en az 3 karakter olmalı'
       : !v.eposta.includes('@') ? 'E-posta adresi yazın' : v.parola.length < 12 ? 'Yönetici parolası en az 12 karakter olmalı'

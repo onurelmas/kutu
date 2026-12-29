@@ -72,14 +72,29 @@ func (f *wpForm) complete() error {
 }
 
 // address: WordPress'in kendini bildiği adres; sonradan KUTU_WP_ADRES ile değişir
-func (f wpForm) address() string {
+func (f wpForm) address() string { return wpAddress(f.Domain, f.Port) }
+
+func wpAddress(domain string, port int) string {
 	switch {
-	case f.Domain == "":
-		return "http://localhost:" + strconv.Itoa(f.Port)
-	case strings.HasSuffix(f.Domain, ".localhost"):
-		return "http://" + f.Domain
+	case domain == "":
+		return "http://localhost:" + strconv.Itoa(port)
+	case strings.HasSuffix(domain, ".localhost"):
+		return "http://" + domain
 	}
-	return "https://" + f.Domain
+	return "https://" + domain
+}
+
+// movedWPAddress: alan adı ya da port panelden değişince WordPress'in yeni adresi.
+// Elle yazılmış özel bir adres korunur (boş döner).
+func movedWPAddress(current, oldDomain string, oldPort int, domain string, port int) string {
+	current = strings.TrimRight(current, "/")
+	if current != wpAddress(oldDomain, oldPort) && current != wpAddress("", oldPort) {
+		return ""
+	}
+	if next := wpAddress(domain, port); next != current {
+		return next
+	}
+	return ""
 }
 
 func wordpressFiles(f wpForm) (map[string]string, error) {

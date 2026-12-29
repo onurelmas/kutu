@@ -216,6 +216,7 @@ func configure(app, svc, count, port, domain, linked, open string) error {
 		n = max(n, 1) // dengeleyiciye geçen servis orada kalır
 	}
 	changed := p > 0 && p != hostPort(*s)
+	oldDomain, oldPort := s.Domain, hostPort(*s)
 	s.Count, s.HostPort, s.Domain, s.Links, s.Open = n, p, domain, links, open != ""
 	if err := portClash(next); err != nil {
 		return err
@@ -231,6 +232,12 @@ func configure(app, svc, count, port, domain, linked, open string) error {
 	m := settings(settingFile(app))
 	v := m[svc] // kaynak ayarları ve değişkenler korunur
 	v.Count, v.HostPort, v.Domain, v.Links, v.Open, v.EnvOnly = n, p, domain, links, open != "", false
+	if address := movedWPAddress(s.Env["KUTU_WP_ADRES"], oldDomain, oldPort, domain, hostPort(*s)); s.Env["KUTU_WP_ADRES"] != "" && address != "" {
+		if v.Env == nil {
+			v.Env = map[string]string{}
+		}
+		v.Env["KUTU_WP_ADRES"] = address
+	}
 	m[svc] = v
 	b, err := yaml.Marshal(m)
 	if err != nil {
