@@ -189,6 +189,7 @@ func remove(dir string) error {
 
 // activate: src sürümünü yayına alır, yayındaki "önceki" olur. Kilit çağırandadır.
 func activate(app, src string) error {
+	defer clearStep(app)
 	if !exists(src) {
 		return errors.New("böyle bir sürüm yok")
 	}
