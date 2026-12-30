@@ -265,11 +265,16 @@ func activate(app, src string) error {
 		}
 		return fmt.Errorf("yeni sürüm açılmadı, eskisine dönüldü: %w", err)
 	}
-	os.RemoveAll(keep)
 	if err == nil {
 		if a, e := load(cur); e == nil {
+			if aclErr := reconcileAppACL(a); aclErr != nil {
+				err = fmt.Errorf("yeni sürüm yayımlandı ancak eski klasör ACL izinleri tamamen geri alınamadı: %w", aclErr)
+			}
 			rememberSlots(a)
 		}
+	}
+	if err == nil {
+		os.RemoveAll(keep)
 	}
 	return err
 }

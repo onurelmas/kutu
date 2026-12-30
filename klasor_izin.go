@@ -1045,6 +1045,41 @@ func revokeAppACL(app string) error {
 
 // hasSSH .ssh klasörünü tüm derinliklerde, gizli dizinlerin altında da arar.
 // Okuma hatasında güvenli tarafta kalır ve risk var kabul eder.
+
+func reconcileAppACL(app App) error {
+	state, err := readACLRegistry()
+	if err != nil {
+		return err
+	}
+	prefix := app.Name + "::"
+	services := make(map[string]Service, len(app.Services))
+	for _, svc := range app.Services {
+		services[svc.Name] = svc
+	}
+	var owners []string
+	for _, g := range state.Grants {
+		for _, ref := range g.Owners {
+			if strings.HasPrefix(ref.Owner, prefix) && !slices.Contains(owners, ref.Owner) {
+				owners = append(owners, ref.Owner)
+			}
+		}
+	}
+	slices.Sort(owners)
+	var errs []error
+	for _, owner := range owners {
+		name := strings.TrimPrefix(owner, prefix)
+		svc, exists := services[name]
+		var active []string
+		if exists {
+			active = writableFolderRoots(svc.Folders)
+		}
+		if err := revokeStaleACL(owner, active); err != nil {
+			errs = append(errs, fmt.Errorf("%s: eski klasör izinleri geri alınamadı: %w", owner, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func hasSSH(dir string) bool {
 	if insideSSH(dir) {
 		return true
