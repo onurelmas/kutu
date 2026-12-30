@@ -302,6 +302,23 @@ func TestReapplyTightensDirectoryAfterHiddenEntryAppears(t *testing.T) {
 	}
 }
 
+
+func TestHiddenHardlinkCannotBeReachedByVisibleName(t *testing.T) {
+	root := t.TempDir()
+	hidden := filepath.Join(root, ".env")
+	visible := filepath.Join(root, "public.txt")
+	if err := os.WriteFile(hidden, []byte("SECRET=x"), 0644); err != nil { t.Fatal(err) }
+	if err := os.Link(hidden, visible); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	_, _, hiddenEntries := getTestACL(t, hidden)
+	_, _, visibleEntries := getTestACL(t, visible)
+	for name, entries := range map[string][]aclEntry{"hidden": hiddenEntries, "visible hard link": visibleEntries} {
+		if p, ok := namedPerm(entries, uid); !ok || p != 0 {
+			t.Fatalf("%s aynı gizli inode'a gidiyor; uygulama UID'si için kapalı olmalı: %v", name, entries)
+		}
+	}
+}
 func TestACLParserRejectsMalformedData(t *testing.T) {
 	if _, err := parsePOSIXACL([]byte("bad")); err == nil {
 		t.Fatal("bozuk ACL kabul edilmemeli")
