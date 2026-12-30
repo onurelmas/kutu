@@ -672,14 +672,26 @@ func walkGrantDir(fd int, path, uid string, uidNum uint32, owner string, rootRef
 		if strings.HasPrefix(childInfo.name, ".") {
 			if kind == syscall.S_IFDIR || kind == syscall.S_IFREG {
 				child, e := openChildNoFollow(fd, childInfo.name, kind == syscall.S_IFDIR)
-				if e == nil {
-					var opened syscall.Stat_t
-					if e = syscall.Fstat(child, &opened); e == nil && uint64(opened.Dev) == childInfo.dev && opened.Ino == childInfo.ino {
-						e = cleanupTrackedSubtree(child, childPath, uid, owner, rootRef, state, seen)
+				if e != nil {
+					if errors.Is(e, syscall.ENOENT) || errors.Is(e, syscall.ELOOP) {
+						protected = true
+						continue
 					}
-					syscall.Close(child)
-					if e != nil { return e }
+					return fmt.Errorf("%s: gizli girdi güvenli açılamadı: %w", childPath, e)
 				}
+				var opened syscall.Stat_t
+				if e = syscall.Fstat(child, &opened); e == nil && uint64(opened.Dev) == childInfo.dev && opened.Ino == childInfo.ino {
+					e = cleanupTrackedSubtree(child, childPath, uid, owner, rootRef, state, seen)
+					if e == nil {
+						// Normal hidden file/directory: app UID için açık deny ACL.
+						// Önceden var olan kullanıcı ACL'si applyGrantFD tarafından korunur.
+						e = applyGrantFD(state, child, childPath, uid, uidNum, 0, owner, rootRef, seen)
+					}
+				} else if e == nil {
+					e = fmt.Errorf("%s tarama sırasında başka bir inode oldu", childPath)
+				}
+				syscall.Close(child)
+				if e != nil { return e }
 			}
 			continue
 		}
