@@ -153,10 +153,18 @@ func setFolders(app, svc, text string, grant, risky bool) error {
 			os.Remove(file)
 		}
 		err = errors.Join(err, start(cur))
-	} else if !exists(stopMark(app)) {
-		for _, u := range containers(a) {
-			if u.Svc.Name == svc {
-				checkWrite(u.Name, folders, grant)
+	} else {
+		owner := app + "::" + svc
+		if e := revokeStaleACL(owner, writableFolderRoots(folders)); e != nil {
+			fmt.Printf("  ! eski klasör izinleri tamamen kaldırılamadı: %v\\n", e)
+		}
+		if !exists(stopMark(app)) {
+			if current, e := load(cur); e == nil {
+				for _, u := range containers(current) {
+					if u.Svc.Name == svc {
+						checkWrite(app, svc, u.Name, folders, grant)
+					}
+				}
 			}
 		}
 	}
