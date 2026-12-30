@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -233,9 +235,7 @@ func grantACL(raw []byte, hadACL bool, mode, uid, desired uint32) ([]byte, error
 	} else {
 		entries = baseACLEntries(mode)
 	}
-	if aclUserIndex(entries, uid) >= 0 {
-		return nil, fmt.Errorf("UID %d için önceden var olan ACL girdisi var", uid)
-	}
+	userIndex := aclUserIndex(entries, uid)
 	maskIndex := aclMaskIndex(entries)
 	groupIndex := aclGroupObjIndex(entries)
 	if groupIndex < 0 {
@@ -249,6 +249,9 @@ func grantACL(raw []byte, hadACL bool, mode, uid, desired uint32) ([]byte, error
 	for i := range entries {
 		switch entries[i].Tag {
 		case aclUser:
+			if i == userIndex {
+				continue // bu girdiyi aşağıda yeni izinle güncelleyeceğiz
+			}
 			entries[i].Perm &= oldMask
 			mask |= entries[i].Perm
 		case aclGroupObj, aclGroup:
@@ -257,7 +260,11 @@ func grantACL(raw []byte, hadACL bool, mode, uid, desired uint32) ([]byte, error
 		}
 	}
 	newPerm := uint16(desired & 7)
-	entries = append(entries, aclEntry{Tag: aclUser, Perm: newPerm, ID: uid})
+	if userIndex >= 0 {
+		entries[userIndex].Perm = newPerm
+	} else {
+		entries = append(entries, aclEntry{Tag: aclUser, Perm: newPerm, ID: uid})
+	}
 	mask |= newPerm
 	if maskIndex >= 0 {
 		entries[maskIndex].Perm = mask
@@ -293,7 +300,7 @@ func readDirNames(fd int) ([]string, error) {
 	f := os.NewFile(uintptr(dup), "kutu-dir")
 	defer f.Close()
 	names, err := f.Readdirnames(-1)
-	if err != nil && !errors.Is(err, syscall.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	slices.Sort(names)
