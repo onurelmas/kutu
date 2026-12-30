@@ -249,6 +249,19 @@ Güncellemeden sonra **Kaynaklar > Sağlık** ekranındaki sorunlu satırları g
 
 > ⚠️ İndirilen zip **şifresizdir** ve tüm verileri ve parolaları içerir. Bağlı uygulamalar ayrıca indirilmelidir.
 
+
+## Sunucu klasörlerine yazma izni
+
+Uygulama ayarlarından host klasörü `ro` veya `rw` olarak bağlanabilir. `rw` için **Yazma izni ver** seçildiğinde KUTU, uygulamanın kullandığı UID'lere POSIX ACL ekler.
+
+- ACL yalnızca normal dosya ve klasörlerde uygulanır. Gizli girdiler (`.env`, `.git` vb.), sembolik bağlar ve özel dosyalar doğrudan ACL kapsamına alınmaz.
+- Gizli/özel bir girdinin doğrudan bulunduğu dizin, bu girdinin silinmesini veya yeniden adlandırılmasını önlemek için uygulama açısından salt okunur kalır. O dizindeki mevcut görünür normal dosyalar ayrı ACL ile düzenlenebilir; ancak o dizinde yeni dosya oluşturulamaz veya dosya silinemez.
+- ACL eklemek, gizli dosyaya okuma yasağı koymaz. Dosyanın mevcut sahibi, modu ve ACL'si uygulama UID'sine okuma izni veriyorsa dosya okunabilir.
+- KUTU varsayılan ACL eklemez. Uygulama kendi oluşturduğu dosyalara yazabilir; host üzerinden sonradan oluşturulan/değiştirilen dosyalar için klasör ayarını **Yazma izni ver** seçili olarak yeniden uygulayın.
+- KUTU eklediği ACL kayıtlarını inode kimliğiyle takip eder; uygulamanın servis veya klasör bağlantısı kaldırılırken yalnızca KUTU'nun yönettiği izinleri geri alır. Aynı izni kullanan başka bir servis varsa son referans kaldırılana kadar korur.
+
+> **KUTU-4'ten yükseltme:** Önceki sürümün eklediği ACL'ler yeni kayıt defterine otomatik aktarılamaz. Daha önce RW bağlanmış klasörleri `getfacl -R` ile inceleyin. `setfacl -b` kullanmayın; yöneticinin kendi ACL kayıtlarını da silebilir.
+
 ## Ağ ve alan adları
 
 | Hizmet | Varsayılan | Değiştiren ortam değişkeni |
