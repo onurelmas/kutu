@@ -278,12 +278,39 @@ func hasACLRef(g aclGrant, owner, root string) bool {
 func grantPath(state *aclRegistry, path, uid, access, owner, root string, dir, addDefault bool) (bool, error) {
 	i := grantIndex(*state, path, uid)
 	if i >= 0 {
-		if hasACLRef(state.Grants[i], owner, root) {
+		g := &state.Grants[i]
+		current, err := readACL(path)
+		if err != nil {
+			return false, err
+		}
+		// Yalnızca Kutu'nun eklediği ACL hâlâ beklenen değerdeyse sıkılaştır.
+		if !strings.ContainsRune(access, 'w') && g.AccessAdded &&
+			current["user:"+uid] == g.AccessValue && strings.ContainsRune(g.AccessValue, 'w') {
+			oldValue := g.AccessValue
+			if err := aclWrite("-m", "u:"+uid+":"+access, "--", path); err != nil {
+				return false, err
+			}
+			after, err := readACL(path)
+			if err != nil || after["user:"+uid] == oldValue {
+				_ = aclWrite("-m", "u:"+uid+":"+oldValue, "--", path)
+				if err != nil {
+					return false, err
+				}
+				return false, fmt.Errorf("%s: ACL sıkılaştırması doğrulanamadı", path)
+			}
+			g.AccessValue = after["user:"+uid]
+			if err := saveACLRegistry(*state); err != nil {
+				g.AccessValue = oldValue
+				_ = aclWrite("-m", "u:"+uid+":"+oldValue, "--", path)
+				return false, err
+			}
+		}
+		if hasACLRef(*g, owner, root) {
 			return false, nil
 		}
-		state.Grants[i].Owners = append(state.Grants[i].Owners, aclOwnerRef{Owner: owner, Root: root})
+		g.Owners = append(g.Owners, aclOwnerRef{Owner: owner, Root: root})
 		if err := saveACLRegistry(*state); err != nil {
-			state.Grants[i].Owners = slices.DeleteFunc(state.Grants[i].Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == root })
+			g.Owners = slices.DeleteFunc(g.Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == root })
 			return false, err
 		}
 		return true, nil
@@ -503,6 +530,15 @@ func checkWrite(app, svc, name string, folders []string, grant bool) {
 			continue
 		}
 		for _, u := range users {
+			uid, _, _ := strings.Cut(u, ":")
+			if grant {
+				// Her ayar uygulamasında yeniden tara: sonradan eklenen gizli yollar
+				// üst dizinlerdeki daha önce verilmiş yazma ACL'sini sıkılaştırabilsin.
+				if err := grantWrite(host, uid, owner); err != nil {
+					fmt.Printf("  ! %s: izin verilemedi: %v\n", host, err)
+					continue
+				}
+			}
 			if canWrite(name, u, target) {
 				continue
 			}
@@ -510,18 +546,10 @@ func checkWrite(app, svc, name string, folders []string, grant bool) {
 				fmt.Printf("  ! %s: uygulama kullanıcısı (%s) yazamıyor. \"Yazma izni ver\" kutusuyla yeniden uygula\n", host, u)
 				continue
 			}
-			uid, _, _ := strings.Cut(u, ":")
-			if err := grantWrite(host, uid, owner); err != nil {
-				fmt.Printf("  ! %s: izin verilemedi: %v\n", host, err)
-			} else if canWrite(name, u, target) {
-				done("%s: %s için yazma izni verildi", host, u)
-			} else {
-				fmt.Printf("  ! %s: bağlama kökünde yazma denemesi başarısız; mevcut ACL veya koruma kuralı yazmayı engelliyor\n", host)
-			}
+			fmt.Printf("  ! %s: bağlama kökünde yazma denemesi başarısız; korumalı üst klasör veya mevcut ACL yazmayı engelliyor\n", host)
 		}
 	}
 }
-
 func writableFolderRoots(folders []string) []string {
 	var roots []string
 	for _, f := range folders {
