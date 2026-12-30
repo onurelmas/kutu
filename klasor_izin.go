@@ -35,7 +35,10 @@ const (
 	atSymlinkNoFollow = 0x100
 )
 
-var aclRegistryFile = dataDir + "/klasor-acl.json"
+var (
+	aclRegistryFile = dataDir + "/klasor-acl.json"
+	aclSetAccessXattr = fdSetXattr
+)
 
 type aclEntry struct {
 	Tag  uint16
@@ -541,7 +544,7 @@ func applyGrantFD(state *aclRegistry, fd int, path, uid string, uidNum uint32, d
 	if err != nil {
 		return fmt.Errorf("%s: ACL hazırlanamadı: %w", path, err)
 	}
-	if err := fdSetXattr(fd, aclXattrAccess, next); err != nil {
+	if err := aclSetAccessXattr(fd, aclXattrAccess, next); err != nil {
 		return fmt.Errorf("%s: ACL yazılamadı: %w", path, err)
 	}
 	applied, appliedOK, err := fdGetXattr(fd, aclXattrAccess)

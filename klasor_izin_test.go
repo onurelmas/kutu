@@ -105,7 +105,7 @@ func TestGrantSkipsHiddenAndSymlinkAndLocksOnlyDirectParent(t *testing.T) {
 
 func TestDeepSSHIsFoundAndDoesNotReceiveACL(t *testing.T) {
 	root := t.TempDir()
-	ssh := filepath.Join(root, "a", ".cache", "team", ".ssh")
+	ssh := filepath.Join(root, "a", "team", ".ssh")
 	if err := os.MkdirAll(ssh, 0700); err != nil { t.Fatal(err) }
 	if !hasSSH(root) || !hasSSH(ssh) { t.Fatal("derin .ssh bulunamadı") }
 	uid := testUID(t)
@@ -218,10 +218,10 @@ func TestMultipleUIDGrantRollsBackOnSecondUIDFailure(t *testing.T) {
 	if uid1 == uid2 { uid2 = strconv.Itoa(os.Getuid()+40001) }
 	oldSetter := aclSetAccessXattr
 	calls := 0
-	aclSetAccessXattr = func(fd int, raw []byte) error {
+	aclSetAccessXattr = func(fd int, name string, raw []byte) error {
 		calls++
 		if calls == 3 { return syscall.EIO } // UID 1: file + root; UID 2: ilk dosya
-		return fdSetXattr(fd, aclXattrAccess, raw)
+		return fdSetXattr(fd, name, raw)
 	}
 	t.Cleanup(func() { aclSetAccessXattr = oldSetter })
 	if err := grantWriteMany(root, []string{uid1, uid2}, "app::web"); err == nil {
