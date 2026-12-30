@@ -42,6 +42,7 @@ type Service struct {
 	Procs    int               `yaml:"surec,omitempty"`   // en fazla süreç sayısı
 	Restrict string            `yaml:"kisit,omitempty"`   // "gevsek": yetki kısıtlarını kaldırır
 	DiskWarn int               `yaml:"-"`                 // MB; aşılınca uyarı (sınır değil)
+	Folders  []string          `yaml:"-"`                 // sunucu klasörleri; yalnızca panelden
 	Open     bool              `yaml:"-"`                 // ağa açık; yalnızca panelden, zip belirleyemez
 }
 

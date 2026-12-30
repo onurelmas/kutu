@@ -34,6 +34,7 @@ type Setting struct {
 	DiskWarn int               `yaml:"uyari_mb,omitempty"`
 	Env      map[string]string `yaml:"env,omitempty"` // kutu.yaml\'dakinden öncelikli
 	EnvOnly  bool              `yaml:"yalniz_env,omitempty"`
+	Folders  []string          `yaml:"klasorler,omitempty"`
 }
 
 var domainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
@@ -54,7 +55,7 @@ func apply(a *App, file string) {
 	for i := range a.Services {
 		if v, ok := m[a.Services[i].Name]; ok {
 			s := &a.Services[i]
-			s.Open, s.DiskWarn = v.Open, v.DiskWarn
+			s.Open, s.DiskWarn, s.Folders = v.Open, v.DiskWarn, v.Folders
 			if v.RAM != "" {
 				s.RAM = v.RAM
 			}

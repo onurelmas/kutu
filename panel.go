@@ -175,6 +175,7 @@ func apps(w http.ResponseWriter, r *http.Request) {
 		DiskWarn             int
 		DB                   string
 		Data                 bool
+		Folders              []string
 	}
 	type app struct {
 		Services          []svc
@@ -196,7 +197,7 @@ func apps(w http.ResponseWriter, r *http.Request) {
 			poolMu.Lock()
 			ip := ips[n]
 			poolMu.Unlock()
-			v := svc{n, s.Name, "bekleniyor", hostPort(s), s.Count, u.Index, ip, s.Domain, s.Links, envKeys(s), s.Open, s.RAM, s.CPU, s.DiskWarn, s.Dump, len(s.Data) > 0}
+			v := svc{n, s.Name, "bekleniyor", hostPort(s), s.Count, u.Index, ip, s.Domain, s.Links, envKeys(s), s.Open, s.RAM, s.CPU, s.DiskWarn, s.Dump, len(s.Data) > 0, s.Folders}
 			if st := states[n]; st != nil {
 				v.State = st.text
 			}
@@ -297,6 +298,9 @@ func serve() error {
 	http.HandleFunc("POST /api/sinirla", guard(func(w http.ResponseWriter, r *http.Request) {
 		run(w, "kaynak", r.FormValue("ad"), r.FormValue("servis"), r.FormValue("ram"), r.FormValue("cpu"), r.FormValue("uyari"))
 		go checkSizes()
+	}))
+	http.HandleFunc("POST /api/klasor", guard(func(w http.ResponseWriter, r *http.Request) {
+		run(w, "klasor", r.FormValue("ad"), r.FormValue("servis"), r.FormValue("klasorler"))
 	}))
 	http.HandleFunc("POST /api/kurulum-test", setupTest)
 	http.HandleFunc("POST /api/bildirim-test", guard(func(w http.ResponseWriter, r *http.Request) {

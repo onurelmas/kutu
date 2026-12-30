@@ -61,6 +61,11 @@ func main() {
 		if b, err = os.ReadFile(repoPass); err == nil {
 			fmt.Println(string(b))
 		}
+	case len(os.Args) == 5 && os.Args[1] == "klasor":
+		err = withLock(func() error {
+			defer clearStep(os.Args[2])
+			return setFolders(os.Args[2], os.Args[3], os.Args[4])
+		})
 	case len(os.Args) == 7 && os.Args[1] == "kaynak":
 		err = withLock(func() error {
 			defer clearStep(os.Args[2])

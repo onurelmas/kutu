@@ -57,6 +57,7 @@ func runArgs(a App, s Service, prefix, net, image string, trial bool, index int)
 			args = append(args, "-v", fmt.Sprintf("%s-%d:%s", name, slot(s, j), d))
 		}
 	}
+	args = append(args, folderArgs(s, trial)...)
 	for k, v := range s.Env {
 		if isSecret(k, v) {
 			args = append(args, "--secret", name+"."+k+",type=env,target="+k)

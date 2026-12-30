@@ -126,6 +126,7 @@ function settingsGrid(app, s) {
   prop('RAM sınırı', s.RAM || '512m (varsayılan)', () => editLimit(app, s, 'ram', 'RAM, örn. 512m ya da 2g (boş: varsayılan)', s.RAM), !s.RAM);
   prop('İşlemci sınırı', s.CPU ? s.CPU + ' çekirdek' : 'Sınırsız', () => editLimit(app, s, 'cpu', 'Çekirdek sayısı, örn. 0.5 (boş: sınırsız)', s.CPU || ''), !s.CPU);
   prop('Disk uyarısı', s.DiskWarn ? s.DiskWarn + ' MB üstünde' : 'Kapalı', () => editLimit(app, s, 'uyari', 'Uyarı eşiği MB (boş: kapalı). Sınır değildir.', s.DiskWarn || ''), !s.DiskWarn);
+  prop('Sunucu klasörleri', (s.Folders || []).join('; ') || 'Yok', () => editFolders(app, s), !s.Folders);
   const rootKeys = {postgres: ['POSTGRES_PASSWORD'], mariadb: ['MARIADB_ROOT_PASSWORD', 'MYSQL_ROOT_PASSWORD']}[s.DB] || [];
   for (const k of s.Env || []) {
     if (rootKeys.includes(k)) prop('Veritabanı root parolası', '••••••', () => editDBPassword(app, s));
@@ -147,6 +148,10 @@ async function editLimit(ad, s, key, label, value) {
   const note = key === 'uyari' ? 'Uygulama kapanmaz. Disk kullanımı 10 dakikada bir ölçülür.' : 'Uygulayınca uygulama yeni sınırla yeniden kurulur ve kısa süre kapanır. Veri korunur.';
   const v = await ask(s.Service + ' ayarı', note, 'Uygula', [[key, label, value]]);
   if (v && await verified()) await stream('/api/sinirla', new URLSearchParams({ad, servis: s.Service, ram: '=', cpu: '=', uyari: '=', ...v}), 'Ayar');
+}
+async function editFolders(ad, s) {
+  const v = await strong('Sunucu klasörleri', 'Biçim: sunucu:uygulama:rw, birden fazlası noktalı virgülle. rw yoksa salt okunur. Uygulama bu klasörlerdeki her şeye erişir; Kutu bunları yedeklemez. Boş bırakırsan bağlantı kaldırılır.', 'Uygula', [['klasorler', '/srv/dosyalar:/dosyalar:rw', (s.Folders || []).join('; ')]]);
+  if (v) await stream('/api/klasor', new URLSearchParams({ad, servis: s.Service, klasorler: v.klasorler}), 'Ayar');
 }
 async function editDBPassword(ad, s) {
   const v = await strong(s.Service + ': root parolası değişsin mi? Emin misin?', 'Parola veritabanının içinde değişir ve uygulama yeniden kurulur. Eski parolayı kullanan diğer servisler bağlanamaz; onlarda da güncellemen gerekir. Önce yedek alınır.', 'Parolayı değiştir',

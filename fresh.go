@@ -56,6 +56,8 @@ func freshLeft(session string) int {
 
 func level(r *http.Request) int {
 	switch r.URL.Path {
+	case "/api/klasor":
+		return levelOnce // sunucudaki dosyalar uygulamaya açılır
 	case "/api/kalinti":
 		if r.Method == "GET" {
 			return levelFree

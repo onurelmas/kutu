@@ -18,7 +18,7 @@ var actions = map[string]string{
 	"sil": "silme", "durdur": "durdurma", "baslat": "başlatma", "yedekle": "yedekleme",
 	"yayinla": "yayına alma", "geri": "önceki sürüme dönüş", "vazgec": "bekleyen sürümü kaldırma",
 	"yeniden-kur": "yeniden kurma", "imaj-guncelle": "imaj güncelleme", "geri-yukle": "yedekten geri yükleme",
-	"kopya": "kopya açma", "disa-aktar": "zip hazırlama", "kaynak": "kaynak ayarı", "ayarla": "ayar kaydı",
+	"kopya": "kopya açma", "disa-aktar": "zip hazırlama", "kaynak": "kaynak ayarı", "ayarla": "ayar kaydı", "klasor": "klasör ayarı",
 	"env": "değişken kaydı", "db-parola": "parola değiştirme", "kapat": "kapatma", "kurtar": "toplu geri yükleme",
 	"dogrula": "yedek doğrulama", "dis-hedef": "dış yedek hedefi ayarı", "ice-aktar": "yedek içe aktarma",
 	"yukle": "yükleme", "guncelle": "güncelleme",
