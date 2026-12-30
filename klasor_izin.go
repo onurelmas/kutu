@@ -296,7 +296,9 @@ func removeNamedACL(raw []byte, uid uint32) ([]byte, bool, error) {
 }
 
 func readDirNames(fd int) ([]string, error) {
-	dup, err := syscall.Dup(fd)
+	// dup() aynı open-file-description offset'ini paylaşır; "." üzerinden
+	// yeni bir openat yeni directory stream ve bağımsız offset sağlar.
+	dup, err := syscall.Openat(fd, ".", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +600,8 @@ func sameChildren(a, b []aclChild) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] {
+		if a[i].name != b[i].name || a[i].dev != b[i].dev || a[i].ino != b[i].ino ||
+			a[i].mode&syscall.S_IFMT != b[i].mode&syscall.S_IFMT {
 			return false
 		}
 	}
