@@ -80,6 +80,19 @@ func fakePerms(perms string) string {
 	return out.String()
 }
 
+func fakePerms(perms string) string {
+	perms = strings.ReplaceAll(perms, "X", "x")
+	var out strings.Builder
+	for _, want := range "rwx" {
+		if strings.ContainsRune(perms, want) {
+			out.WriteRune(want)
+		} else {
+			out.WriteRune('-')
+		}
+	}
+	return out.String()
+}
+
 func fakeSpec(spec string) (key, perms string, err error) {
 	prefix := ""
 	if strings.HasPrefix(spec, "d:") {
@@ -289,6 +302,29 @@ func TestGrantTreeProtectsAncestorsOfDeepSSH(t *testing.T) {
 
 func aclHasExpected(got, want string) bool {
 	return got == want
+}
+
+func TestGrantTreeTightensExistingKutuACLWhenHiddenPathAppears(t *testing.T) {
+	newFakeACL(t)
+	root := t.TempDir()
+	uid := strconv.Itoa(os.Getuid())
+	if err := grantWrite(root, uid, "site::web"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readACL(root)
+	if !strings.Contains(before["user:"+uid], "w") {
+		t.Fatalf("ilk izin yazılabilir olmalı: %v", before)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantWrite(root, uid, "site::web"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := readACL(root)
+	if strings.Contains(after["user:"+uid], "w") {
+		t.Fatalf("sonradan eklenen gizli dosyanın üst dizini yazılabilir kaldı: %v", after)
+	}
 }
 
 func TestGrantTreeTightensExistingKutuACLWhenHiddenPathAppears(t *testing.T) {
