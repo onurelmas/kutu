@@ -230,13 +230,61 @@ func TestMultipleUIDGrantRollsBackOnSecondUIDFailure(t *testing.T) {
 	for _, path := range []string{root, file} {
 		_, had, entries := getTestACL(t, path)
 		if had {
-			if _, ok := namedPerm(entries, uid1); ok { t.Errorf("%s üzerinde ilk UID ACL'si kaldı: %v", path, entries) }
-			if _, ok := namedPerm(entries, uid2); ok { t.Errorf("%s üzerinde ikinci UID ACL'si kaldı: %v", path, entries) }
+			for _, uid := range []string{uid1, uid2, strconv.Itoa(os.Getuid())} {
+				if _, ok := namedPerm(entries, uid); ok {
+					t.Errorf("%s üzerinde başarısız işlemden ACL kaldı (UID %s): %v", path, uid, entries)
+				}
+			}
 		}
 	}
 	state, err := readACLRegistry()
 	if err != nil { t.Fatal(err) }
 	if len(state.Grants) != 0 { t.Fatalf("başarısız çoklu UID işleminden kayıt kalmamalı: %+v", state.Grants) }
+}
+
+
+func TestSharedACLReferencesAreRevokedOnlyAfterLastOwner(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "shared.txt")
+	if err := os.WriteFile(file, []byte("shared"), 0600); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app-a::web"); err != nil { t.Fatal(err) }
+	if err := grantWrite(root, uid, "app-b::web"); err != nil { t.Fatal(err) }
+
+	if err := revokeStaleACL("app-a::web", nil); err != nil { t.Fatal(err) }
+	_, had, entries := getTestACL(t, file)
+	if !had {
+		t.Fatal("ilk uygulama kaldırılınca ortak ACL tamamen silindi")
+	}
+	if p, ok := namedPerm(entries, uid); !ok || p != 6 {
+		t.Fatalf("ikinci uygulamanın ACL izni korunmalı: %v", entries)
+	}
+
+	if err := revokeStaleACL("app-b::web", nil); err != nil { t.Fatal(err) }
+	_, had, entries = getTestACL(t, file)
+	if had {
+		if _, ok := namedPerm(entries, uid); ok {
+			t.Fatalf("son uygulama kaldırılınca ACL girdisi kaldı: %v", entries)
+		}
+	}
+}
+
+func TestReapplyTightensDirectoryAfterHiddenEntryAppears(t *testing.T) {
+	root := t.TempDir()
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	_, _, before := getTestACL(t, root)
+	if p, ok := namedPerm(before, uid); !ok || p != 7 {
+		t.Fatalf("ilk uygulamada kök yazılabilir olmalı: %v", before)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0600); err != nil { t.Fatal(err) }
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	_, _, after := getTestACL(t, root)
+	if p, ok := namedPerm(after, uid); !ok || p != 5 {
+		t.Fatalf("gizli dosya oluşunca doğrudan üst dizin salt okunur olmalı: %v", after)
+	}
+	_, hiddenHad, _ := getTestACL(t, filepath.Join(root, ".env"))
+	if hiddenHad { t.Fatal("gizli dosyaya ACL eklenmemeli") }
 }
 
 func TestACLParserRejectsMalformedData(t *testing.T) {
