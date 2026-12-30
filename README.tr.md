@@ -254,7 +254,7 @@ Güncellemeden sonra **Kaynaklar > Sağlık** ekranındaki sorunlu satırları g
 
 Uygulama ayarlarından host klasörü `ro` veya `rw` olarak bağlanabilir. `rw` için **Yazma izni ver** seçildiğinde KUTU, uygulamanın kullandığı UID'lere POSIX ACL ekler.
 
-- Görünür normal dosya ve dizinlerde uygulama UID'sine yazma ACL'si verilir. Gizli normal dosya/dizinlere (`.env`, `.git`, `.ssh` vb.) uygulama UID'si için açık `---` ACL girdisi eklenir; böylece normal modun (`0644` gibi) sağladığı okuma erişimi de engellenir.
+- Görünür normal dosya ve dizinlerde uygulama UID'sine yazma ACL'si verilir. Gizli normal dosya/dizinlere (`.env`, `.git`, `.ssh` vb.) uygulama UID'si için açık `---` ACL girdisi eklenir; böylece normal modun (`0644` gibi) sağladığı okuma erişimi de engellenir. Aynı inode'un görünür hard link adları da engellenir.
 - Önceden var olan aynı UID ACL girdisi ve dosyanın sahibi olan UID'nin `user::` izinleri üzerine yazılmaz. Bu istisnalarda KUTU mevcut izinleri korur; dolayısıyla önceden verilmiş bir ACL, gizli dosyanın erişilebilir kalmasına neden olabilir.
 - Sembolik bağlara ve özel dosyalara ACL uygulanmaz. Bunları doğrudan içeren dizin yalnızca kendisi için `r-x` alır; üst dizin ağacının tamamı kilitlenmez. Görünür normal dosyalar ayrı ACL'leriyle düzenlenebilir.
 - KUTU varsayılan ACL eklemez. Uygulama kendi oluşturduğu dosyalara yazabilir; host üzerinden sonradan oluşturulan/değiştirilen dosyalar için klasör ayarını **Yazma izni ver** seçili olarak yeniden uygulayın.
