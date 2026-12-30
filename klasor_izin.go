@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,15 +15,30 @@ import (
 	"syscall"
 )
 
-// hasSSH: klasörün kendisinde ya da bir alt klasöründe .ssh var mı (/home gibi)
-func hasSSH(dir string) bool {
-	if exists(filepath.Join(dir, ".ssh")) {
-		return true
+// findSSH: yolun kendisinde, üstünde ya da herhangi bir derinlikte .ssh var mı.
+// Gizli klasörlerin içine de bakar, sembolik bağları izlemez.
+func findSSH(dir string) (bool, error) {
+	if slices.Contains(strings.Split(filepath.Clean(dir), string(os.PathSeparator)), ".ssh") {
+		return true, nil
 	}
-	entries, _ := os.ReadDir(dir)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		return e.IsDir() && exists(filepath.Join(dir, e.Name(), ".ssh"))
+	found := false
+	err := filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.Name() == ".ssh" {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
 	})
+	return found, err
+}
+
+// hasSSH: taranamayan klasör de riskli sayılır.
+func hasSSH(dir string) bool {
+	found, err := findSSH(dir)
+	return found || err != nil
 }
 
 // processUsers: /proc/*/status satırlarından root olmayan "uid:gid" çiftleri
@@ -79,45 +95,61 @@ func checkWrite(name string, folders []string, grant bool) {
 	}
 }
 
-// grantWrite: gizli dosyalar ve sembolik bağlar dışarıda kalır; .ssh barındıran klasörün
-// kendisine yalnızca okuma verilir (yazma izni .ssh'ı yeniden adlandırmaya yeterdi)
+// grantWrite: .ssh barındıran klasöre hiç ACL verilmez. Gizli dosya ve klasörler (her
+// derinlikte), sembolik bağlar ve özel dosyalar dışarıda kalır. Verilen ACL geri alınmaz.
 func grantWrite(host, uid string) error {
 	if _, err := strconv.Atoi(uid); err != nil {
 		return err
+	}
+	if found, err := findSSH(host); err != nil {
+		return fmt.Errorf("klasör taranamadı: %w", err)
+	} else if found {
+		return errors.New(".ssh içeren klasöre Kutu yazma izni vermez; alt klasör seç ya da izinleri elle ayarla")
 	}
 	info, err := os.Stat(host)
 	if err != nil {
 		return err
 	}
 	users := []string{uid}
-	if s, ok := info.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
+	if s, ok := info.Sys().(*syscall.Stat_t); ok && s.Uid != 0 && strconv.Itoa(int(s.Uid)) != uid {
 		users = append(users, strconv.Itoa(int(s.Uid))) // sahibi de yüklenenleri düzenleyebilsin
 	}
-	entries, err := os.ReadDir(host)
+	var dirs, files []string
+	err = filepath.WalkDir(host, func(path string, e fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case path != host && strings.HasPrefix(e.Name(), "."):
+			if e.IsDir() {
+				return fs.SkipDir
+			}
+		case e.IsDir():
+			dirs = append(dirs, path)
+		case e.Type().IsRegular():
+			files = append(files, path)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	for _, u := range users {
-		top := []string{"-m", "u:" + u + ":rwX,d:u:" + u + ":rwX", host}
-		if hasSSH(host) {
-			top = []string{"-m", "u:" + u + ":rX", host}
+		acl := "u:" + u + ":rwX"
+		if err := setfaclAll(acl+",d:"+acl, dirs); err != nil {
+			return err
 		}
-		errs := []error{setfacl(top...)}
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".") || e.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			if path := filepath.Join(host, e.Name()); e.IsDir() && exists(filepath.Join(path, ".ssh")) {
-				errs = append(errs, grantWrite(path, uid)) // ev klasörü: gizliler yine dışarıda
-				continue
-			}
-			acl := "u:" + u + ":rwX"
-			if e.IsDir() {
-				acl += ",d:u:" + u + ":rwX"
-			}
-			errs = append(errs, setfacl("-R", "-P", "-m", acl, filepath.Join(host, e.Name())))
+		if err := setfaclAll(acl, files); err != nil {
+			return err
 		}
-		if err := errors.Join(errs...); err != nil {
+	}
+	return nil
+}
+
+// setfaclAll: komut satırı sınırını aşmamak için yolları parça parça verir.
+func setfaclAll(acl string, paths []string) error {
+	for i := 0; i < len(paths); i += 200 {
+		part := paths[i:min(i+200, len(paths))]
+		if err := setfacl(append([]string{"-P", "-m", acl, "--"}, part...)...); err != nil {
 			return err
 		}
 	}

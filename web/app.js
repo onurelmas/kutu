@@ -150,7 +150,7 @@ async function editLimit(ad, s, key, label, value) {
   if (v && await verified()) await stream('/api/sinirla', new URLSearchParams({ad, servis: s.Service, ram: '=', cpu: '=', uyari: '=', ...v}), 'Ayar');
 }
 async function editFolders(ad, s) {
-  const v = await strong('Sunucu klasörleri', 'Biçim: sunucu:uygulama:rw, birden fazlası noktalı virgülle. rw yoksa salt okunur. Uygulama bu klasörlerdeki her şeye erişir; Kutu bunları yedeklemez. Boş bırakırsan bağlantı kaldırılır.', 'Uygula', [['klasorler', '/srv/dosyalar:/dosyalar:rw', (s.Folders || []).join('; ')], ['izin', 'Yazma izni ver (gizli dosyalar hariç)', false, 'checkbox'], ['riskli', '.ssh içeren klasöre yazılabilir bağlantıyı onaylıyorum', false, 'checkbox']]);
+  const v = await strong('Sunucu klasörleri', 'Biçim: sunucu:uygulama:rw, birden fazlası noktalı virgülle. rw yoksa salt okunur. Uygulama bu klasörlerdeki her şeye erişir; Kutu bunları yedeklemez. Boş bırakırsan bağlantı kaldırılır.', 'Uygula', [['klasorler', '/srv/dosyalar:/dosyalar:rw', (s.Folders || []).join('; ')], ['izin', 'Yazma izni ver (gizli dosyalar ve .ssh içeren klasörler hariç; verilen izin bağlantı kaldırılınca geri alınmaz)', false, 'checkbox'], ['riskli', '.ssh içeren klasöre yazılabilir bağlantıyı onaylıyorum', false, 'checkbox']]);
   if (v) await stream('/api/klasor', new URLSearchParams({ad, servis: s.Service, ...v}), 'Ayar');
 }
 async function editDBPassword(ad, s) {
