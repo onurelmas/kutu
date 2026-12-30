@@ -94,8 +94,17 @@ func TestGrantSkipsHiddenAndSymlinkAndLocksOnlyDirectParent(t *testing.T) {
 	if p, ok := namedPerm(visibleEntries, uid); !ok || p != 6 {
 		t.Fatalf("görünür dosya rw- olmalı: uid=%s perm=%d entries=%v", uid, p, visibleEntries)
 	}
-	_, hiddenHad, _ := getTestACL(t, hidden)
-	if hiddenHad { t.Fatal("gizli dosyaya ACL eklendi") }
+	_, hiddenHad, hiddenEntries := getTestACL(t, hidden)
+	if !hiddenHad {
+		t.Fatal("gizli dosyaya uygulama UID'si için deny ACL eklenmedi")
+	}
+	if p, ok := namedPerm(hiddenEntries, uid); !ok || p != 0 {
+		t.Fatalf("gizli dosya uygulama UID'sine kapalı olmalı: %v", hiddenEntries)
+	}
+	_, _, gitEntries := getTestACL(t, filepath.Join(visible, ".git"))
+	if p, ok := namedPerm(gitEntries, uid); !ok || p != 0 {
+		t.Fatalf("gizli klasör uygulama UID'sine kapalı olmalı: %v", gitEntries)
+	}
 	_, outsideHad, _ := getTestACL(t, outside)
 	if outsideHad { t.Fatal("sembolik bağın hedef dosyasına ACL eklendi") }
 	_, defaultHad, err := fdGetXattr(openTestFD(t, b), "system.posix_acl_default")
@@ -110,8 +119,11 @@ func TestDeepSSHIsFoundAndDoesNotReceiveACL(t *testing.T) {
 	if !hasSSH(root) || !hasSSH(ssh) { t.Fatal("derin .ssh bulunamadı") }
 	uid := testUID(t)
 	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
-	_, had, _ := getTestACL(t, ssh)
-	if had { t.Fatal(".ssh dizinine ACL eklendi") }
+	_, had, sshEntries := getTestACL(t, ssh)
+	if !had { t.Fatal(".ssh dizinine uygulama UID'si için deny ACL eklenmedi") }
+	if p, ok := namedPerm(sshEntries, uid); !ok || p != 0 {
+		t.Fatalf(".ssh dizini uygulama UID'sine kapalı olmalı: %v", sshEntries)
+	}
 	parent := filepath.Dir(ssh)
 	_, parentHad, parentEntries := getTestACL(t, parent)
 	if !parentHad { t.Fatal(".ssh'ın doğrudan üst dizinine koruma ACL'si uygulanmadı") }
@@ -277,14 +289,17 @@ func TestReapplyTightensDirectoryAfterHiddenEntryAppears(t *testing.T) {
 	if p, ok := namedPerm(before, uid); !ok || p != 7 {
 		t.Fatalf("ilk uygulamada kök yazılabilir olmalı: %v", before)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0644); err != nil { t.Fatal(err) }
 	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
 	_, _, after := getTestACL(t, root)
 	if p, ok := namedPerm(after, uid); !ok || p != 5 {
 		t.Fatalf("gizli dosya oluşunca doğrudan üst dizin salt okunur olmalı: %v", after)
 	}
-	_, hiddenHad, _ := getTestACL(t, filepath.Join(root, ".env"))
-	if hiddenHad { t.Fatal("gizli dosyaya ACL eklenmemeli") }
+	_, hiddenHad, hiddenEntries := getTestACL(t, filepath.Join(root, ".env"))
+	if !hiddenHad { t.Fatal("0644 gizli dosyaya uygulama UID'si için deny ACL eklenmeli") }
+	if p, ok := namedPerm(hiddenEntries, uid); !ok || p != 0 {
+		t.Fatalf("0644 gizli dosya uygulama UID'sine kapalı olmalı: %v", hiddenEntries)
+	}
 }
 
 func TestACLParserRejectsMalformedData(t *testing.T) {
