@@ -52,6 +52,8 @@ func readACLCommand(path string) (string, error) {
 }
 
 func writeACLCommand(args ...string) error {
+	// -P: işlem sırasında yol sembolik bağa dönüştürülmüşse hedefe takip etme.
+	args = append([]string{"-P"}, args...)
 	out, err := exec.Command("setfacl", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("setfacl: %w %s", err, strings.TrimSpace(string(out)))
@@ -146,11 +148,27 @@ func addACL(path, uid, access string, addDefault bool) (aclGrant, bool, error) {
 	if len(specs) == 0 {
 		return aclGrant{}, false, nil // aynı UID için önceden var olan ACL değiştirilmez
 	}
+	cleanupNew := func() {
+		var remove []string
+		if _, existed := before[accessKey]; !existed {
+			remove = append(remove, "u:"+uid)
+		}
+		if addDefault {
+			if _, existed := before[defaultKey]; !existed {
+				remove = append(remove, "d:u:"+uid)
+			}
+		}
+		if len(remove) > 0 {
+			_ = aclWrite("-x", strings.Join(remove, ","), "--", path)
+		}
+	}
 	if err := aclWrite("-m", strings.Join(specs, ","), "--", path); err != nil {
+		cleanupNew() // setfacl kısmi değişiklik yaptıysa yalnızca yeni girdileri temizle
 		return aclGrant{}, false, err
 	}
 	after, err := readACL(path)
 	if err != nil {
+		cleanupNew()
 		return aclGrant{}, false, fmt.Errorf("%s ACL değişti ancak doğrulanamadı: %w", path, err)
 	}
 	rec := aclGrant{Path: path, UID: uid}
@@ -166,7 +184,10 @@ func addACL(path, uid, access string, addDefault bool) (aclGrant, bool, error) {
 			}
 		}
 	}
-	if !rec.AccessAdded && !rec.DefaultAdded {
+	if (!rec.AccessAdded && !rec.DefaultAdded) ||
+		(!rec.AccessAdded && len(specs) > 0 && strings.Contains(strings.Join(specs, ","), "u:"+uid+":")) ||
+		(addDefault && !rec.DefaultAdded && strings.Contains(strings.Join(specs, ","), "d:u:"+uid+":")) {
+		cleanupNew()
 		return aclGrant{}, false, fmt.Errorf("%s: setfacl çalıştı ancak eklenen ACL doğrulanamadı", path)
 	}
 	return rec, true, nil

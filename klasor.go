@@ -156,7 +156,7 @@ func setFolders(app, svc, text string, grant, risky bool) error {
 	} else {
 		owner := app + "::" + svc
 		if e := revokeStaleACL(owner, writableFolderRoots(folders)); e != nil {
-			fmt.Printf("  ! eski klasör izinleri tamamen kaldırılamadı: %v\\n", e)
+			fmt.Printf("  ! eski klasör izinleri tamamen kaldırılamadı: %v\n", e)
 		}
 		if !exists(stopMark(app)) {
 			if current, e := load(cur); e == nil {
