@@ -12,6 +12,9 @@ import (
 
 func testUID(t *testing.T) string {
 	t.Helper()
+	oldRegistry := aclRegistryFile
+	aclRegistryFile = filepath.Join(t.TempDir(), "klasor-acl.json")
+	t.Cleanup(func() { aclRegistryFile = oldRegistry })
 	n := os.Getuid() + 30000
 	if n == 0 { n = 30000 }
 	return strconv.Itoa(n)
