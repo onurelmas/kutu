@@ -412,6 +412,11 @@ func serveDomains() bool {
 			http.Error(w, "uygulama şu an çalışmıyor", 503)
 			return
 		}
+		// Gerçek sertifika varken (Let's Encrypt açık) uygulamalar da HTTPS'e yönlendirilir
+		if r.TLS == nil && exists(acmeFile) {
+			http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetKey{}, targets[n%len(targets)])))
 	})
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: manager.HTTPHandler(handler)}

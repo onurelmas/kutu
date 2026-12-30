@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 )
 
 const version = "0.57.0"
@@ -51,7 +52,9 @@ func main() {
 	case len(os.Args) == 5 && os.Args[1] == "kopya":
 		err = withLock(func() error { return copyRestore(os.Args[2], os.Args[3], os.Args[4]) })
 	case len(os.Args) == 9 && os.Args[1] == "ayarla":
-		err = withLock(func() error { return configure(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], os.Args[8]) })
+		err = withLock(func() error {
+			return configure(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], os.Args[8])
+		})
 	case len(os.Args) == 3 && os.Args[1] == "dis-hedef":
 		err = withLock(func() error { return setOffsite(os.Args[2]) })
 	case len(os.Args) == 3 && os.Args[1] == "ice-aktar":
@@ -61,10 +64,10 @@ func main() {
 		if b, err = os.ReadFile(repoPass); err == nil {
 			fmt.Println(string(b))
 		}
-	case len(os.Args) == 5 && os.Args[1] == "klasor":
+	case len(os.Args) >= 5 && len(os.Args) <= 7 && os.Args[1] == "klasor":
 		err = withLock(func() error {
 			defer clearStep(os.Args[2])
-			return setFolders(os.Args[2], os.Args[3], os.Args[4])
+			return setFolders(os.Args[2], os.Args[3], os.Args[4], slices.Contains(os.Args[5:], "izin"), slices.Contains(os.Args[5:], "riskli"))
 		})
 	case len(os.Args) == 7 && os.Args[1] == "kaynak":
 		err = withLock(func() error {

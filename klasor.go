@@ -104,7 +104,7 @@ func folderArgs(s Service, trial bool) (args []string) {
 }
 
 // setFolders: kilit çağırandadır. Başlatılamazsa eski ayara döner.
-func setFolders(app, svc, text string) error {
+func setFolders(app, svc, text string, grant, risky bool) error {
 	if !nameRe.MatchString(app) || !nameRe.MatchString(svc) {
 		return errors.New("geçersiz ad")
 	}
@@ -120,6 +120,11 @@ func setFolders(app, svc, text string) error {
 	folders, err := parseFolders(text, a.Services[i].Data, closedFolders())
 	if err != nil {
 		return err
+	}
+	for _, f := range folders { // ev klasörü yazılabilir bağlanacaksa açık onay ister
+		if host, _, write, _ := splitFolder(f); write && hasSSH(host) && !risky {
+			return fmt.Errorf("%s içinde .ssh var: yazma izniyle bağlamak sunucuya giriş yolu açabilir. Alt klasör seç, ro kullan ya da riski onayla", host)
+		}
 	}
 	old, oldErr := os.ReadFile(file)
 	m := settings(file)
@@ -148,6 +153,12 @@ func setFolders(app, svc, text string) error {
 			os.Remove(file)
 		}
 		err = errors.Join(err, start(cur))
+	} else if !exists(stopMark(app)) {
+		for _, u := range containers(a) {
+			if u.Svc.Name == svc {
+				checkWrite(u.Name, folders, grant)
+			}
+		}
 	}
 	if exists(stopMark(app)) {
 		for _, u := range containers(a) {

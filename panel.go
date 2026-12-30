@@ -300,7 +300,13 @@ func serve() error {
 		go checkSizes()
 	}))
 	http.HandleFunc("POST /api/klasor", guard(func(w http.ResponseWriter, r *http.Request) {
-		run(w, "klasor", r.FormValue("ad"), r.FormValue("servis"), r.FormValue("klasorler"))
+		args := []string{"klasor", r.FormValue("ad"), r.FormValue("servis"), r.FormValue("klasorler")}
+		for _, k := range []string{"izin", "riskli"} {
+			if r.FormValue(k) == "evet" {
+				args = append(args, k)
+			}
+		}
+		run(w, args...)
 	}))
 	http.HandleFunc("POST /api/kurulum-test", setupTest)
 	http.HandleFunc("POST /api/bildirim-test", guard(func(w http.ResponseWriter, r *http.Request) {

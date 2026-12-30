@@ -117,7 +117,7 @@ function settingsGrid(app, s) {
   const links = (s.Links || []).join(', ');
   if (s.Port) {
     prop('Port', s.Port, () => editNet(app, s, 'port', 'Port', 'number', s.Port));
-    prop('Kimler ulaşabilir', s.Open ? 'Ağdaki herkes' : 'Yalnızca bu bilgisayar', () => editNet(app, s, 'acik', 'Portu ağa aç', 'checkbox', s.Open));
+    prop('Kimler ulaşabilir', s.Domain ? 'Alan adından herkes (port: ' + (s.Open ? 'ağa açık)' : 'yalnızca bu bilgisayar)') : s.Open ? 'Ağdaki herkes' : 'Yalnızca bu bilgisayar', () => editNet(app, s, 'acik', 'Portu ağa aç', 'checkbox', s.Open));
     prop('Alan adı', s.Domain || 'Yok', () => editNet(app, s, 'alan', 'Alan adı (boş: kaldır)', 'text', s.Domain), !s.Domain);
   }
   // Verisi olan servis çoğaltılamaz
@@ -150,8 +150,8 @@ async function editLimit(ad, s, key, label, value) {
   if (v && await verified()) await stream('/api/sinirla', new URLSearchParams({ad, servis: s.Service, ram: '=', cpu: '=', uyari: '=', ...v}), 'Ayar');
 }
 async function editFolders(ad, s) {
-  const v = await strong('Sunucu klasörleri', 'Biçim: sunucu:uygulama:rw, birden fazlası noktalı virgülle. rw yoksa salt okunur. Uygulama bu klasörlerdeki her şeye erişir; Kutu bunları yedeklemez. Boş bırakırsan bağlantı kaldırılır.', 'Uygula', [['klasorler', '/srv/dosyalar:/dosyalar:rw', (s.Folders || []).join('; ')]]);
-  if (v) await stream('/api/klasor', new URLSearchParams({ad, servis: s.Service, klasorler: v.klasorler}), 'Ayar');
+  const v = await strong('Sunucu klasörleri', 'Biçim: sunucu:uygulama:rw, birden fazlası noktalı virgülle. rw yoksa salt okunur. Uygulama bu klasörlerdeki her şeye erişir; Kutu bunları yedeklemez. Boş bırakırsan bağlantı kaldırılır.', 'Uygula', [['klasorler', '/srv/dosyalar:/dosyalar:rw', (s.Folders || []).join('; ')], ['izin', 'Yazma izni ver (gizli dosyalar hariç)', false, 'checkbox'], ['riskli', '.ssh içeren klasöre yazılabilir bağlantıyı onaylıyorum', false, 'checkbox']]);
+  if (v) await stream('/api/klasor', new URLSearchParams({ad, servis: s.Service, ...v}), 'Ayar');
 }
 async function editDBPassword(ad, s) {
   const v = await strong(s.Service + ': root parolası değişsin mi? Emin misin?', 'Parola veritabanının içinde değişir ve uygulama yeniden kurulur. Eski parolayı kullanan diğer servisler bağlanamaz; onlarda da güncellemen gerekir. Önce yedek alınır.', 'Parolayı değiştir',
