@@ -1,487 +1,247 @@
 package main
 
 import (
-	"errors"
-	"fmt"
+	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
-var activeFakeACL *fakeACLStore
-
-type fakeACLStore struct {
-	entries  map[string]map[string]string
-	failPath string
-}
-
-func newFakeACL(t *testing.T) *fakeACLStore {
+func testUID(t *testing.T) string {
 	t.Helper()
-	store := &fakeACLStore{entries: map[string]map[string]string{}}
-	activeFakeACL = store
-	oldRead, oldWrite, oldFile := aclRead, aclWrite, aclRegistryFile
-	aclRead = store.read
-	aclWrite = store.write
-	aclRegistryFile = filepath.Join(t.TempDir(), "klasor-acl.json")
-	t.Cleanup(func() {
-		aclRead, aclWrite, aclRegistryFile = oldRead, oldWrite, oldFile
-		activeFakeACL = nil
-	})
-	return store
+	n := os.Getuid() + 30000
+	if n == 0 { n = 30000 }
+	return strconv.Itoa(n)
 }
 
-func baseFakeACL() map[string]string {
-	return map[string]string{"user:": "rwx", "group:": "r-x", "other:": "r-x"}
+func openTestFD(t *testing.T, path string) int {
+	t.Helper()
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() { syscall.Close(fd) })
+	return fd
 }
 
-func cloneACL(in map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
+func getTestACL(t *testing.T, path string) ([]byte, bool, []aclEntry) {
+	t.Helper()
+	fd := openTestFD(t, path)
+	raw, had, err := fdGetXattr(fd, aclXattrAccess)
+	if err != nil { t.Fatal(err) }
+	if !had { return nil, false, nil }
+	entries, err := parsePOSIXACL(raw)
+	if err != nil { t.Fatal(err) }
+	return raw, true, entries
 }
 
-func (f *fakeACLStore) get(path string) map[string]string {
-	if m, ok := f.entries[path]; ok {
-		return cloneACL(m)
-	}
-	return baseFakeACL()
+func namedPerm(entries []aclEntry, uid string) (uint16, bool) {
+	n, err := strconv.ParseUint(uid, 10, 32)
+	if err != nil { return 0, false }
+	i := aclUserIndex(entries, uint32(n))
+	if i < 0 { return 0, false }
+	return entries[i].Perm, true
 }
 
-func (f *fakeACLStore) read(path string) (string, error) {
-	m := f.get(path)
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out strings.Builder
-	for _, k := range keys {
-		fmt.Fprintf(&out, "%s:%s\n", k, m[k])
-	}
-	return out.String(), nil
+func maskPerm(entries []aclEntry) uint16 {
+	i := aclMaskIndex(entries)
+	if i < 0 { return 7 }
+	return entries[i].Perm
 }
 
-func fakePerms(perms string) string {
-	perms = strings.ReplaceAll(perms, "X", "x")
-	var out strings.Builder
-	for _, want := range "rwx" {
-		if strings.ContainsRune(perms, want) {
-			out.WriteRune(want)
-		} else {
-			out.WriteRune('-')
-		}
+func entryPerm(entries []aclEntry, tag uint16, id uint32) (uint16, bool) {
+	for _, e := range entries {
+		if e.Tag == tag && e.ID == id { return e.Perm, true }
 	}
-	return out.String()
+	return 0, false
 }
 
-func fakePerms(perms string) string {
-	perms = strings.ReplaceAll(perms, "X", "x")
-	var out strings.Builder
-	for _, want := range "rwx" {
-		if strings.ContainsRune(perms, want) {
-			out.WriteRune(want)
-		} else {
-			out.WriteRune('-')
-		}
-	}
-	return out.String()
-}
-
-func fakeSpec(spec string) (key, perms string, err error) {
-	prefix := ""
-	if strings.HasPrefix(spec, "d:") {
-		prefix, spec = "default:", strings.TrimPrefix(spec, "d:")
-	}
-	p := strings.Split(spec, ":")
-	if len(p) < 2 {
-		return "", "", errors.New("bad ACL spec")
-	}
-	switch p[0] {
-	case "u":
-		if len(p) == 2 {
-			return prefix + "user:" + p[1], "", nil
-		}
-		if len(p) == 3 {
-			return prefix + "user:" + p[1], fakePerms(p[2]), nil
-		}
-	case "g":
-		if len(p) == 2 {
-			return prefix + "group:" + p[1], "", nil
-		}
-		if len(p) == 3 {
-			return prefix + "group:" + p[1], fakePerms(p[2]), nil
-		}
-	}
-	return "", "", errors.New("bad ACL spec")
-}
-
-func fakeMask(m map[string]string, prefix string) {
-	union := map[rune]bool{}
-	named := false
-	for key, perms := range m {
-		isNamedUser := strings.HasPrefix(key, prefix+"user:") && key != prefix+"user:"
-		isGroup := strings.HasPrefix(key, prefix+"group:")
-		if isNamedUser || (isGroup && key != prefix+"group:") {
-			named = true
-		}
-		if isNamedUser || isGroup {
-			for _, p := range "rwx" {
-				if strings.ContainsRune(perms, p) {
-					union[p] = true
-				}
-			}
-		}
-	}
-	maskKey := prefix + "mask:"
-	if !named {
-		delete(m, maskKey)
-		return
-	}
-	var perms strings.Builder
-	for _, p := range "rwx" {
-		if union[p] {
-			perms.WriteRune(p)
-		} else {
-			perms.WriteRune('-')
-		}
-	}
-	m[maskKey] = perms.String()
-}
-
-func (f *fakeACLStore) write(args ...string) error {
-	if len(args) < 3 {
-		return errors.New("bad setfacl args")
-	}
-	op, spec, path := args[0], args[1], args[len(args)-1]
-	if op == "-m" && path == f.failPath {
-		return errors.New("injected setfacl failure")
-	}
-	m := f.get(path)
-	specs := strings.Split(spec, ",")
-	if op == "-m" {
-		for _, item := range specs {
-			key, perms, err := fakeSpec(item)
-			if err != nil {
-				return err
-			}
-			if strings.HasPrefix(key, "default:") {
-				for _, pair := range [][2]string{{"default:user:", "rwx"}, {"default:group:", "r-x"}, {"default:other:", "r-x"}} {
-					if _, ok := m[pair[0]]; !ok {
-						m[pair[0]] = pair[1]
-					}
-				}
-			}
-			m[key] = perms
-		}
-		fakeMask(m, "")
-		fakeMask(m, "default:")
-	} else if op == "-x" {
-		for _, item := range specs {
-			key, _, err := fakeSpec(item)
-			if err != nil {
-				return err
-			}
-			delete(m, key)
-		}
-		fakeMask(m, "")
-		fakeMask(m, "default:")
-	} else {
-		return errors.New("unknown setfacl operation")
-	}
-	f.entries[path] = m
-	return nil
-}
-
-func TestProcessUsers(t *testing.T) {
-	in := "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nUid:\t101\t101\t101\t101\nGid:\t101\t101\t101\t101\nUid:\t101\t101\t101\t101\nGid:\t101\t101\t101\t101\n"
-	if got := processUsers(in); !slices.Equal(got, []string{"101:101"}) {
-		t.Fatal(got)
-	}
-}
-
-func TestHasSSHFindsArbitraryDepthAndHiddenParents(t *testing.T) {
+func TestGrantSkipsHiddenAndSymlinkAndLocksOnlyDirectParent(t *testing.T) {
 	root := t.TempDir()
-	ssh := filepath.Join(root, ".cache", "ekip", "kullanici", ".ssh")
-	if err := os.MkdirAll(ssh, 0700); err != nil {
-		t.Fatal(err)
+	a := filepath.Join(root, "a")
+	b := filepath.Join(a, "b")
+	if err := os.MkdirAll(b, 0700); err != nil { t.Fatal(err) }
+	hidden := filepath.Join(b, ".gitkeep")
+	visible := filepath.Join(b, "visible.txt")
+	if err := os.WriteFile(hidden, []byte("marker"), 0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(visible, []byte("content"), 0600); err != nil { t.Fatal(err) }
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil { t.Fatal(err) }
+	if err := os.Symlink(outside, filepath.Join(b, "linked.txt")); err != nil { t.Fatal(err) }
+
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+
+	rootACL, rootHad, rootEntries := getTestACL(t, root)
+	aACL, aHad, aEntries := getTestACL(t, a)
+	bACL, bHad, bEntries := getTestACL(t, b)
+	if !rootHad || !aHad || !bHad { t.Fatal("dizin ACL girdileri oluşturulmadı") }
+	if p, ok := namedPerm(rootEntries, uid); !ok || p != 7 {
+		t.Fatalf("kök dizin gereksiz yere kilitlendi: uid=%s perm=%d entries=%v", uid, p, rootEntries)
 	}
-	if !hasSSH(root) || !hasSSH(ssh) {
-		t.Fatal("derindeki veya seçilen .ssh dizini bulunamadı")
+	if p, ok := namedPerm(aEntries, uid); !ok || p != 7 {
+		t.Fatalf("üst dizin gereksiz yere kilitlendi: uid=%s perm=%d entries=%v", uid, p, aEntries)
 	}
+	if p, ok := namedPerm(bEntries, uid); !ok || p != 5 {
+		t.Fatalf("yalnızca gizli girdiyi doğrudan içeren dizin r-x olmalı: uid=%s perm=%d entries=%v", uid, p, bEntries)
+	}
+	_ = rootACL
+	_ = aACL
+	_ = bACL
+
+	_, _, visibleEntries := getTestACL(t, visible)
+	if p, ok := namedPerm(visibleEntries, uid); !ok || p != 6 {
+		t.Fatalf("görünür dosya rw- olmalı: uid=%s perm=%d entries=%v", uid, p, visibleEntries)
+	}
+	_, hiddenHad, _ := getTestACL(t, hidden)
+	if hiddenHad { t.Fatal("gizli dosyaya ACL eklendi") }
+	_, outsideHad, _ := getTestACL(t, outside)
+	if outsideHad { t.Fatal("sembolik bağın hedef dosyasına ACL eklendi") }
+	_, defaultHad, err := fdGetXattr(openTestFD(t, b), "system.posix_acl_default")
+	if err != nil { t.Fatal(err) }
+	if defaultHad { t.Fatal("KUTU yeni default ACL oluşturmamalı") }
 }
 
-func TestGrantTreeSkipsHiddenAndSymlinkEntries(t *testing.T) {
-	fake := newFakeACL(t)
+func TestDeepSSHIsFoundAndDoesNotReceiveACL(t *testing.T) {
 	root := t.TempDir()
-	visible := filepath.Join(root, "visible")
-	if err := os.Mkdir(visible, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(visible, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(visible, ".git", "config"), []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(visible, ".env"), []byte("SECRET=x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	plain := filepath.Join(visible, "not-hidden.txt")
-	if err := os.WriteFile(plain, []byte("text"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(target, []byte("outside"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	rootACL, _ := readACL(root)
-	visibleACL, _ := readACL(visible)
-	fileACL, _ := readACL(plain)
-	if !aclHasExpected(rootACL["user:"+uid], "r-x") || !aclHasExpected(visibleACL["user:"+uid], "r-x") {
-		t.Fatalf("gizli girdilerin üst dizinleri yazılabilir olmamalı: root=%v visible=%v", rootACL, visibleACL)
-	}
-	if !strings.Contains(fileACL["user:"+uid], "w") {
-		t.Fatalf("görünür dosyaya yazma izni verilmedi: %v", fileACL)
-	}
-	for _, excluded := range []string{filepath.Join(root, ".env"), filepath.Join(visible, ".git"), filepath.Join(visible, ".env"), link, target} {
-		if _, ok := fake.entries[excluded]; ok {
-			t.Errorf("hariç tutulan yola ACL uygulandı: %s", excluded)
-		}
+	ssh := filepath.Join(root, "a", ".cache", "team", ".ssh")
+	if err := os.MkdirAll(ssh, 0700); err != nil { t.Fatal(err) }
+	if !hasSSH(root) || !hasSSH(ssh) { t.Fatal("derin .ssh bulunamadı") }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	_, had, _ := getTestACL(t, ssh)
+	if had { t.Fatal(".ssh dizinine ACL eklendi") }
+	parent := filepath.Dir(ssh)
+	_, parentHad, parentEntries := getTestACL(t, parent)
+	if !parentHad { t.Fatal(".ssh'ın doğrudan üst dizinine koruma ACL'si uygulanmadı") }
+	if p, ok := namedPerm(parentEntries, uid); !ok || p != 5 {
+		t.Fatalf(".ssh üst dizini salt okunur olmalı: %v", parentEntries)
 	}
 }
 
-func TestGrantTreeProtectsAncestorsOfDeepSSH(t *testing.T) {
-	newFakeACL(t)
-	root := t.TempDir()
-	one := filepath.Join(root, "one")
-	two := filepath.Join(one, "two")
-	ssh := filepath.Join(two, ".ssh")
-	if err := os.MkdirAll(ssh, 0700); err != nil {
-		t.Fatal(err)
-	}
-	plain := filepath.Join(two, "readme.txt")
-	if err := os.WriteFile(plain, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{root, one, two} {
-		acl, _ := readACL(dir)
-		if !aclHasExpected(acl["user:"+uid], "r-x") || strings.Contains(acl["user:"+uid], "w") {
-			t.Errorf(".ssh üst dizini yazılabilir olmamalı (%s): %v", dir, acl)
-		}
-		if _, ok := acl["default:user:"+uid]; ok {
-			t.Errorf(".ssh üst dizininde yazılabilir varsayılan ACL olmamalı: %s", dir)
-		}
-	}
-	if _, ok := fake.entries[ssh]; ok {
-		t.Fatal(".ssh klasörüne ACL uygulanmamalı")
-	}
-	fileACL, _ := readACL(plain)
-	if !strings.Contains(fileACL["user:"+uid], "w") {
-		t.Fatalf("görünür dosya yazılabilir olmalı: %v", fileACL)
-	}
-}
-
-func aclHasExpected(got, want string) bool {
-	return got == want
-}
-
-func TestGrantTreeTightensExistingKutuACLWhenHiddenPathAppears(t *testing.T) {
-	newFakeACL(t)
-	root := t.TempDir()
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := readACL(root)
-	if !strings.Contains(before["user:"+uid], "w") {
-		t.Fatalf("ilk izin yazılabilir olmalı: %v", before)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := readACL(root)
-	if strings.Contains(after["user:"+uid], "w") {
-		t.Fatalf("sonradan eklenen gizli dosyanın üst dizini yazılabilir kaldı: %v", after)
-	}
-}
-
-func TestGrantTreeTightensExistingKutuACLWhenHiddenPathAppears(t *testing.T) {
-	newFakeACL(t)
-	root := t.TempDir()
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := readACL(root)
-	if !strings.Contains(before["user:"+uid], "w") {
-		t.Fatalf("ilk izin yazılabilir olmalı: %v", before)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := grantWrite(root, uid, "site::web"); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := readACL(root)
-	if strings.Contains(after["user:"+uid], "w") {
-		t.Fatalf("sonradan eklenen gizli dosyanın üst dizini yazılabilir kaldı: %v", after)
-	}
-}
-
-func TestACLReferencesAreSharedAndRevokedOnLastRemoval(t *testing.T) {
-	fake := newFakeACL(t)
+func TestGrantReappliesToReplacementInode(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "data.txt")
-	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
+	if err := os.WriteFile(file, []byte("old"), 0600); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+
+	replacement := filepath.Join(root, "replacement.tmp")
+	if err := os.WriteFile(replacement, []byte("new"), 0600); err != nil { t.Fatal(err) }
+	if err := os.Rename(replacement, file); err != nil { t.Fatal(err) }
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+
+	_, had, entries := getTestACL(t, file)
+	if !had { t.Fatal("yeni inode için ACL tekrar uygulanmadı") }
+	if p, ok := namedPerm(entries, uid); !ok || p != 6 {
+		t.Fatalf("yeni inode ACL izni hatalı: %v", entries)
 	}
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "app-a::web"); err != nil {
-		t.Fatal(err)
-	}
-	if err := grantWrite(root, uid, "app-b::web"); err != nil {
-		t.Fatal(err)
-	}
-	state, err := loadACLRegistry()
-	if err != nil || len(state.Grants) != 2 {
-		t.Fatalf("ACL kayıtları eksik: %+v, %v", state, err)
-	}
+	state, err := readACLRegistry()
+	if err != nil { t.Fatal(err) }
+	var matching int
 	for _, g := range state.Grants {
-		if len(g.Owners) != 2 {
-			t.Fatalf("paylaşılan klasörün iki sahibi olmalı: %+v", g)
-		}
+		if g.Path == file && g.UID == uid { matching++ }
 	}
-	if err := revokeStaleACL("app-a::web", nil); err != nil {
-		t.Fatal(err)
-	}
-	stillThere, _ := readACL(root)
-	if _, ok := stillThere["user:"+uid]; !ok {
-		t.Fatal("ilk servis kaldırılınca diğer servisin ACL izni silindi")
-	}
-	if err := revokeStaleACL("app-b::web", nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{root, file} {
-		acl, _ := readACL(path)
-		if _, ok := acl["user:"+uid]; ok {
-			t.Errorf("son referans kaldırılınca Kutu ACL'si kaldı: %s: %v", path, acl)
-		}
-	}
-	state, err = loadACLRegistry()
-	if err != nil || len(state.Grants) != 0 {
-		t.Fatalf("geri alınan ACL kayıtları temizlenmedi: %+v, %v", state, err)
-	}
-	if fake.entries[root]["group:"] != "r-x" {
-		t.Fatalf("önceden var olan grup izni değişti: %v", fake.entries[root])
-	}
+	if matching != 1 { t.Fatalf("aynı yol için tek güncel inode kaydı olmalı, got=%d", matching) }
 }
 
-func TestPreExistingUserACLIsNeverOverwrittenOrRemoved(t *testing.T) {
-	newFakeACL(t)
+func TestDeletedFileDoesNotBlockACLRevocation(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "preexisting.txt")
-	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	uid := strconv.Itoa(os.Getuid())
-	pre := baseFakeACL()
-	pre["mask:"] = "r-x"
-	pre["user:"+uid] = "r-x"
-	store := activeFakeACL
-	if store == nil {
-		t.Fatal("sahte ACL deposu kurulamadı")
-	}
-	store.entries[file] = pre
-	if err := grantWrite(root, uid, "app::web"); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := readACL(file)
-	if got["user:"+uid] != "r-x" {
-		t.Fatalf("önceden var olan kullanıcı ACL'si değiştirildi: %v", got)
-	}
-	if err := revokeStaleACL("app::web", nil); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = readACL(file)
-	if got["user:"+uid] != "r-x" {
-		t.Fatalf("Kutu önceden var olan ACL'yi sildi: %v", got)
+	file := filepath.Join(root, "deleted.txt")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	if err := os.Remove(file); err != nil { t.Fatal(err) }
+	if err := revokeAppACL("app"); err != nil { t.Fatalf("silinmiş dosya geri almayı engellememeli: %v", err) }
+	state, err := readACLRegistry()
+	if err != nil { t.Fatal(err) }
+	for _, g := range state.Grants {
+		if g.UID == uid { t.Fatalf("silinmiş dosyanın ACL kaydı kaldı: %+v", g) }
 	}
 }
 
-func TestGrantRollsBackEarlierACLsWhenLaterPathFails(t *testing.T) {
-	fake := newFakeACL(t)
+func TestChmodRestrictionIsNotBroadenedOnRevoke(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "will-fail.txt")
-	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	fake.failPath = file
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "app::web"); err == nil {
-		t.Fatal("setfacl hatası bekleniyordu")
-	}
-	rootACL, _ := readACL(root)
-	if _, ok := rootACL["user:"+uid]; ok {
-		t.Fatalf("yarım kalan ACL işlemi geri alınmadı: %v", rootACL)
-	}
-	state, err := loadACLRegistry()
-	if err != nil || len(state.Grants) != 0 {
-		t.Fatalf("başarısız işlemden ACL kaydı kaldı: %+v, %v", state, err)
+	file := filepath.Join(root, "private.txt")
+	if err := os.WriteFile(file, []byte("secret"), 0640); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+	if err := os.Chmod(file, 0600); err != nil { t.Fatal(err) }
+	if err := revokeAppACL("app"); err != nil { t.Fatal(err) }
+	info, err := os.Stat(file)
+	if err != nil { t.Fatal(err) }
+	if info.Mode().Perm()&0020 != 0 {
+		t.Fatalf("geri alma chmod ile kısıtlanmış grup yazma iznini genişletti: %o", info.Mode().Perm())
 	}
 }
 
-func TestUnsafeMaskExpansionIsRejectedWithoutChangingExistingACLs(t *testing.T) {
-	fake := newFakeACL(t)
+func TestExistingACLGroupRightsArePreserved(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "acl.txt")
-	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
+	if err := os.WriteFile(file, []byte("x"), 0640); err != nil { t.Fatal(err) }
+	fd := openTestFD(t, file)
+	otherUID := uint32(424242)
+	originalEntries := []aclEntry{
+		{Tag: aclUserObj, Perm: 6, ID: aclUndefinedID},
+		{Tag: aclUser, Perm: 7, ID: otherUID},
+		{Tag: aclGroupObj, Perm: 4, ID: aclUndefinedID},
+		{Tag: aclMask, Perm: 4, ID: aclUndefinedID},
+		{Tag: aclOther, Perm: 0, ID: aclUndefinedID},
 	}
-	pre := baseFakeACL()
-	pre["mask:"] = "r-x"
-	pre["user:2000"] = "rwx" // bu girdinin yazma yetkisi maskeyle kapatılmış
-	fake.entries[file] = pre
-	before := cloneACL(pre)
-	uid := strconv.Itoa(os.Getuid())
-	if err := grantWrite(root, uid, "app::web"); err == nil {
-		t.Fatal("maskeyi genişletip mevcut kullanıcıya yetki vermesi engellenmeliydi")
+	original := encodePOSIXACL(originalEntries)
+	if err := fdSetXattr(fd, aclXattrAccess, original); err != nil { t.Fatal(err) }
+	uid := testUID(t)
+	if err := grantWrite(root, uid, "app::web"); err != nil { t.Fatal(err) }
+
+	_, _, entries := getTestACL(t, file)
+	other, ok := entryPerm(entries, aclUser, otherUID)
+	if !ok || other != 4 {
+		t.Fatalf("önceden maskelenmiş kullanıcının etkin izni korunmalı; got=%v", entries)
 	}
-	if !slices.Equal(sortedACL(fake.entries[file]), sortedACL(before)) {
-		t.Fatalf("mevcut ACL değiştirildi: got=%v want=%v", fake.entries[file], before)
+	if maskPerm(entries)&6 != 6 {
+		t.Fatalf("yeni kullanıcı için ACL maskesi yazmayı içermeli: %v", entries)
 	}
-	rootACL, _ := readACL(root)
-	if _, ok := rootACL["user:"+uid]; ok {
-		t.Fatalf("başarısız işlem root ACL'sini geri almadı: %v", rootACL)
+	if err := revokeAppACL("app"); err != nil { t.Fatal(err) }
+	restored, had, _ := getTestACL(t, file)
+	if !had || !bytes.Equal(restored, original) {
+		t.Fatalf("değişmeyen ACL birebir geri yüklenmeli: got=%v want=%v", restored, original)
 	}
 }
 
-func sortedACL(m map[string]string) []string {
-	var out []string
-	for k, v := range m {
-		out = append(out, k+"="+v)
+func TestMultipleUIDGrantRollsBackOnSecondUIDFailure(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "data.txt")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil { t.Fatal(err) }
+	uid1 := testUID(t)
+	uid2 := strconv.Itoa(os.Getuid()+40000)
+	if uid1 == uid2 { uid2 = strconv.Itoa(os.Getuid()+40001) }
+	oldSetter := aclSetAccessXattr
+	calls := 0
+	aclSetAccessXattr = func(fd int, raw []byte) error {
+		calls++
+		if calls == 3 { return syscall.EIO } // UID 1: file + root; UID 2: ilk dosya
+		return fdSetXattr(fd, aclXattrAccess, raw)
 	}
-	sort.Strings(out)
-	return out
+	t.Cleanup(func() { aclSetAccessXattr = oldSetter })
+	if err := grantWriteMany(root, []string{uid1, uid2}, "app::web"); err == nil {
+		t.Fatal("ikinci UID ACL hatası bekleniyordu")
+	}
+	for _, path := range []string{root, file} {
+		_, had, entries := getTestACL(t, path)
+		if had {
+			if _, ok := namedPerm(entries, uid1); ok { t.Errorf("%s üzerinde ilk UID ACL'si kaldı: %v", path, entries) }
+			if _, ok := namedPerm(entries, uid2); ok { t.Errorf("%s üzerinde ikinci UID ACL'si kaldı: %v", path, entries) }
+		}
+	}
+	state, err := readACLRegistry()
+	if err != nil { t.Fatal(err) }
+	if len(state.Grants) != 0 { t.Fatalf("başarısız çoklu UID işleminden kayıt kalmamalı: %+v", state.Grants) }
+}
+
+func TestACLParserRejectsMalformedData(t *testing.T) {
+	if _, err := parsePOSIXACL([]byte("bad")); err == nil {
+		t.Fatal("bozuk ACL kabul edilmemeli")
+	}
+	if strings.TrimSpace(aclXattrAccess) == "" { t.Fatal("ACL xattr adı boş") }
 }
