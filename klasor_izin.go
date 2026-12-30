@@ -1,40 +1,64 @@
 package main
 
-// Sunucu klasörü ACL izinleri. Yalnızca görünür, normal dosya ve klasörlere dokunur.
-// Eklenen ACL kayıtları takip edilir; ayar kaldırılınca yalnızca Kutu'nun ekledikleri silinir.
+// Sunucu klasörü ACL yönetimi. İzinler dosya tanıtıcıları üzerinden uygulanır;
+// gizli girdiler, sembolik bağlar ve özel dosyalar ACL kapsamına alınmaz.
+// Varsayılan ACL verilmez: sonradan oluşturulan dosyalar KUTU erişimini miras almaz.
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
-var (
-	aclRegistryFile = dataDir + "/klasor-acl.json"
-	aclRead         = readACLCommand
-	aclWrite        = writeACLCommand
+const (
+	aclXattrAccess = "system.posix_acl_access"
+	aclVersion     = uint32(0x0002)
+	aclUserObj     = uint16(0x01)
+	aclUser        = uint16(0x02)
+	aclGroupObj    = uint16(0x04)
+	aclGroup       = uint16(0x08)
+	aclMask        = uint16(0x10)
+	aclOther       = uint16(0x20)
+	aclUndefinedID = uint32(0xffffffff)
+	atSymlinkNoFollow = 0x100
 )
+
+var aclRegistryFile = dataDir + "/klasor-acl.json"
+
+type aclEntry struct {
+	Tag  uint16
+	Perm uint16
+	ID   uint32
+}
 
 type aclOwnerRef struct {
-	Owner string `json:"owner"`
-	Root  string `json:"root"`
+	Owner   string `json:"owner"`
+	Root    string `json:"root"`
+	RootDev uint64 `json:"root_dev"`
+	RootIno uint64 `json:"root_ino"`
 }
 
 type aclGrant struct {
 	Path         string        `json:"path"`
 	UID          string        `json:"uid"`
-	AccessAdded  bool          `json:"access_added,omitempty"`
-	AccessValue  string        `json:"access_value,omitempty"`
-	DefaultAdded bool          `json:"default_added,omitempty"`
-	DefaultValue string        `json:"default_value,omitempty"`
+	Dev          uint64        `json:"dev"`
+	Ino          uint64        `json:"ino"`
+	HadACL       bool          `json:"had_acl"`
+	OriginalACL  []byte        `json:"original_acl,omitempty"`
+	OriginalMode uint32        `json:"original_mode"`
+	AppliedACL   []byte        `json:"applied_acl"`
+	AppliedMode  uint32        `json:"applied_mode"`
+	UserPerm     uint16        `json:"user_perm"`
 	Owners       []aclOwnerRef `json:"owners"`
 }
 
@@ -43,194 +67,312 @@ type aclRegistry struct {
 	Grants  []aclGrant `json:"grants"`
 }
 
-func readACLCommand(path string) (string, error) {
-	out, err := exec.Command("getfacl", "-cp", "--", path).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("getfacl: %w %s (ACL paketi kurulu mu?)", err, strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
+type aclChild struct {
+	name string
+	mode uint32
+	dev  uint64
+	ino  uint64
 }
 
-func writeACLCommand(args ...string) error {
-	// -P: işlem sırasında yol sembolik bağa dönüştürülmüşse hedefe takip etme.
-	args = append([]string{"-P"}, args...)
-	out, err := exec.Command("setfacl", args...).CombinedOutput()
+func fdGetXattr(fd int, name string) ([]byte, bool, error) {
+	p, err := syscall.BytePtrFromString(name)
 	if err != nil {
-		return fmt.Errorf("setfacl: %w %s", err, strings.TrimSpace(string(out)))
+		return nil, false, err
+	}
+	n, _, errno := syscall.Syscall6(syscall.SYS_FGETXATTR, uintptr(fd), uintptr(unsafe.Pointer(p)), 0, 0, 0, 0)
+	runtime.KeepAlive(p)
+	if errno == syscall.ENODATA {
+		return nil, false, nil
+	}
+	if errno != 0 {
+		return nil, false, errno
+	}
+	if n == 0 {
+		return []byte{}, true, nil
+	}
+	buf := make([]byte, int(n))
+	n, _, errno = syscall.Syscall6(syscall.SYS_FGETXATTR, uintptr(fd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0)
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(buf)
+	if errno != 0 {
+		return nil, false, errno
+	}
+	return buf[:int(n)], true, nil
+}
+
+func fdSetXattr(fd int, name string, value []byte) error {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	if len(value) == 0 {
+		return errors.New("boş ACL xattr yazılamaz")
+	}
+	_, _, errno := syscall.Syscall6(syscall.SYS_FSETXATTR, uintptr(fd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&value[0])), uintptr(len(value)), 0, 0)
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(value)
+	if errno != 0 {
+		return errno
 	}
 	return nil
 }
 
-func parseACL(text string) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.SplitN(line, "#", 2)[0])
-		if line == "" {
-			continue
+func fdRemoveXattr(fd int, name string) error {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	_, _, errno := syscall.Syscall6(syscall.SYS_FREMOVEXATTR, uintptr(fd), uintptr(unsafe.Pointer(p)), 0, 0, 0, 0)
+	runtime.KeepAlive(p)
+	if errno == syscall.ENODATA {
+		return nil
+	}
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func parsePOSIXACL(raw []byte) ([]aclEntry, error) {
+	if len(raw) < 4 || (len(raw)-4)%8 != 0 || binary.LittleEndian.Uint32(raw[:4]) != aclVersion {
+		return nil, errors.New("geçersiz POSIX ACL xattr")
+	}
+	entries := make([]aclEntry, 0, (len(raw)-4)/8)
+	for i := 4; i < len(raw); i += 8 {
+		e := aclEntry{
+			Tag:  binary.LittleEndian.Uint16(raw[i : i+2]),
+			Perm: binary.LittleEndian.Uint16(raw[i+2 : i+4]),
+			ID:   binary.LittleEndian.Uint32(raw[i+4 : i+8]),
 		}
-		parts := strings.Split(line, ":")
-		if len(parts) != 3 && !(len(parts) == 4 && parts[0] == "default") {
-			continue
+		if e.Perm > 7 {
+			return nil, errors.New("geçersiz POSIX ACL izin biti")
 		}
-		out[strings.Join(parts[:len(parts)-1], ":")] = parts[len(parts)-1]
+		entries = append(entries, e)
+	}
+	return entries, nil
+}
+
+func encodePOSIXACL(entries []aclEntry) []byte {
+	// POSIX ACL sırası: owner, named users, owning group, named groups, mask, other.
+	sortACL := slices.Clone(entries)
+	slices.SortFunc(sortACL, func(a, b aclEntry) int {
+		rank := func(e aclEntry) int {
+			switch e.Tag {
+			case aclUserObj:
+				return 0
+			case aclUser:
+				return 1
+			case aclGroupObj:
+				return 2
+			case aclGroup:
+				return 3
+			case aclMask:
+				return 4
+			case aclOther:
+				return 5
+			default:
+				return 6
+			}
+		}
+		ra, rb := rank(a), rank(b)
+		if ra != rb {
+			return ra - rb
+		}
+		if ra == 1 || ra == 3 {
+			if a.ID < b.ID { return -1 }
+			if a.ID > b.ID { return 1 }
+		}
+		return 0
+	})
+	out := make([]byte, 4+len(sortACL)*8)
+	binary.LittleEndian.PutUint32(out[:4], aclVersion)
+	for i, e := range sortACL {
+		off := 4 + i*8
+		binary.LittleEndian.PutUint16(out[off:off+2], e.Tag)
+		binary.LittleEndian.PutUint16(out[off+2:off+4], e.Perm)
+		binary.LittleEndian.PutUint32(out[off+4:off+8], e.ID)
 	}
 	return out
 }
 
-func aclSubset(perms, mask string) bool {
-	for _, p := range "rwx" {
-		if strings.ContainsRune(perms, p) && !strings.ContainsRune(mask, p) {
-			return false
-		}
+func baseACLEntries(mode uint32) []aclEntry {
+	return []aclEntry{
+		{Tag: aclUserObj, Perm: uint16((mode >> 6) & 7), ID: aclUndefinedID},
+		{Tag: aclGroupObj, Perm: uint16((mode >> 3) & 7), ID: aclUndefinedID},
+		{Tag: aclOther, Perm: uint16(mode & 7), ID: aclUndefinedID},
 	}
-	return true
 }
 
-// setfacl yeni kullanıcı girdisi eklerken maskeyi genişletebilir. Önceden maskelenmiş
-// grup/kullanıcı girdileri varsa bu genişleme onlara da yetki kazandırır; bu durumda dur.
-func safeMaskExpansion(entries map[string]string, prefix, uid string) bool {
-	mask := entries[prefix+"mask:"]
-	if mask == "" {
-		mask = entries[prefix+"group:"]
-	}
-	if mask == "" {
-		hasPrefix := false
-		for key := range entries {
-			if strings.HasPrefix(key, prefix) {
-				hasPrefix = true
-				break
-			}
-		}
-		if !hasPrefix {
-			return true // henüz varsayılan ACL yok; ilk girdi güvenle oluşturulabilir
-		}
-		return false
-	}
-	for key, perms := range entries {
-		isNamedUser := strings.HasPrefix(key, prefix+"user:") && key != prefix+"user:" && key != prefix+"user:"+uid
-		isGroup := strings.HasPrefix(key, prefix+"group:")
-		if (isNamedUser || isGroup) && !aclSubset(perms, mask) {
-			return false
-		}
-	}
-	return true
+func aclUserIndex(entries []aclEntry, uid uint32) int {
+	return slices.IndexFunc(entries, func(e aclEntry) bool { return e.Tag == aclUser && e.ID == uid })
 }
 
-func readACL(path string) (map[string]string, error) {
-	b, err := aclRead(path)
+func aclHasNamed(entries []aclEntry) bool {
+	return slices.ContainsFunc(entries, func(e aclEntry) bool { return e.Tag == aclUser || e.Tag == aclGroup })
+}
+
+func aclMaskIndex(entries []aclEntry) int {
+	return slices.IndexFunc(entries, func(e aclEntry) bool { return e.Tag == aclMask })
+}
+
+func aclGroupObjIndex(entries []aclEntry) int {
+	return slices.IndexFunc(entries, func(e aclEntry) bool { return e.Tag == aclGroupObj })
+}
+
+// grantACL widens only the ACL mask needed for the KUTU UID. Existing group-class
+// entries are reduced to their previous effective permissions before widening the
+// mask, so other users and groups do not gain rights.
+func grantACL(raw []byte, hadACL bool, mode, uid, desired uint32) ([]byte, error) {
+	var entries []aclEntry
+	var err error
+	if hadACL {
+		entries, err = parsePOSIXACL(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		entries = baseACLEntries(mode)
+	}
+	if aclUserIndex(entries, uid) >= 0 {
+		return nil, fmt.Errorf("UID %d için önceden var olan ACL girdisi var", uid)
+	}
+	maskIndex := aclMaskIndex(entries)
+	groupIndex := aclGroupObjIndex(entries)
+	if groupIndex < 0 {
+		return nil, errors.New("ACL içinde group:: girdisi yok")
+	}
+	oldMask := entries[groupIndex].Perm
+	if maskIndex >= 0 {
+		oldMask = entries[maskIndex].Perm
+	}
+	var mask uint16
+	for i := range entries {
+		switch entries[i].Tag {
+		case aclUser:
+			entries[i].Perm &= oldMask
+			mask |= entries[i].Perm
+		case aclGroupObj, aclGroup:
+			entries[i].Perm &= oldMask
+			mask |= entries[i].Perm
+		}
+	}
+	newPerm := uint16(desired & 7)
+	entries = append(entries, aclEntry{Tag: aclUser, Perm: newPerm, ID: uid})
+	mask |= newPerm
+	if maskIndex >= 0 {
+		entries[maskIndex].Perm = mask
+	} else {
+		entries = append(entries, aclEntry{Tag: aclMask, Perm: mask, ID: aclUndefinedID})
+	}
+	return encodePOSIXACL(entries), nil
+}
+
+func removeNamedACL(raw []byte, uid uint32) ([]byte, bool, error) {
+	entries, err := parsePOSIXACL(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	i := aclUserIndex(entries, uid)
+	if i < 0 {
+		return raw, false, nil
+	}
+	entries = slices.Delete(entries, i, i+1)
+	// Maskeyi yeniden hesaplama. Var olan maskeyi korumak, daha önce chmod ile
+	// kısıtlanmış grup izinlerinin geri alma sırasında genişlemesini önler.
+	if !aclHasNamed(entries) {
+		return nil, true, nil
+	}
+	return encodePOSIXACL(entries), true, nil
+}
+
+func readDirNames(fd int) ([]string, error) {
+	dup, err := syscall.Dup(fd)
 	if err != nil {
 		return nil, err
 	}
-	return parseACL(b), nil
+	f := os.NewFile(uintptr(dup), "kutu-dir")
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	if err != nil && !errors.Is(err, syscall.EOF) {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
-func addACL(path, uid, access string, addDefault bool) (aclGrant, bool, error) {
-	before, err := readACL(path)
+func statAtNoFollow(dirfd int, name string) (syscall.Stat_t, error) {
+	var st syscall.Stat_t
+	p, err := syscall.BytePtrFromString(name)
 	if err != nil {
-		return aclGrant{}, false, err
+		return st, err
 	}
-	accessKey, defaultKey := "user:"+uid, "default:user:"+uid
-	var specs []string
-	if _, exists := before[accessKey]; !exists {
-		if !safeMaskExpansion(before, "", uid) {
-			return aclGrant{}, false, fmt.Errorf("%s: mevcut ACL maskesi güvenle genişletilemiyor; mevcut izinleri değiştirmedim", path)
-		}
-		specs = append(specs, "u:"+uid+":"+access)
+	_, _, errno := syscall.Syscall6(syscall.SYS_NEWFSTATAT, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&st)), atSymlinkNoFollow, 0, 0)
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(&st)
+	if errno != 0 {
+		return st, errno
 	}
-	if addDefault {
-		if _, exists := before[defaultKey]; !exists {
-			if !safeMaskExpansion(before, "default:", uid) {
-				return aclGrant{}, false, fmt.Errorf("%s: varsayılan ACL maskesi güvenle genişletilemiyor; mevcut izinleri değiştirmedim", path)
-			}
-			specs = append(specs, "d:u:"+uid+":rwX")
-		}
-	}
-	if len(specs) == 0 {
-		return aclGrant{}, false, nil // aynı UID için önceden var olan ACL değiştirilmez
-	}
-	cleanupNew := func() {
-		var remove []string
-		if _, existed := before[accessKey]; !existed {
-			remove = append(remove, "u:"+uid)
-		}
-		if addDefault {
-			if _, existed := before[defaultKey]; !existed {
-				remove = append(remove, "d:u:"+uid)
-			}
-		}
-		if len(remove) > 0 {
-			_ = aclWrite("-x", strings.Join(remove, ","), "--", path)
-		}
-	}
-	if err := aclWrite("-m", strings.Join(specs, ","), "--", path); err != nil {
-		cleanupNew() // setfacl kısmi değişiklik yaptıysa yalnızca yeni girdileri temizle
-		return aclGrant{}, false, err
-	}
-	after, err := readACL(path)
-	if err != nil {
-		cleanupNew()
-		return aclGrant{}, false, fmt.Errorf("%s ACL değişti ancak doğrulanamadı: %w", path, err)
-	}
-	rec := aclGrant{Path: path, UID: uid}
-	if _, existed := before[accessKey]; !existed {
-		if value, ok := after[accessKey]; ok {
-			rec.AccessAdded, rec.AccessValue = true, value
-		}
-	}
-	if addDefault {
-		if _, existed := before[defaultKey]; !existed {
-			if value, ok := after[defaultKey]; ok {
-				rec.DefaultAdded, rec.DefaultValue = true, value
-			}
-		}
-	}
-	if (!rec.AccessAdded && !rec.DefaultAdded) ||
-		(!rec.AccessAdded && len(specs) > 0 && strings.Contains(strings.Join(specs, ","), "u:"+uid+":")) ||
-		(addDefault && !rec.DefaultAdded && strings.Contains(strings.Join(specs, ","), "d:u:"+uid+":")) {
-		cleanupNew()
-		return aclGrant{}, false, fmt.Errorf("%s: setfacl çalıştı ancak eklenen ACL doğrulanamadı", path)
-	}
-	return rec, true, nil
+	return st, nil
 }
 
-// Yalnızca Kutu'nun eklediği ve değeri sonradan değiştirilmemiş girdileri siler.
-// setfacl maskeyi kalan girdilere göre yeniden hesaplar.
-func removeACLGrant(rec aclGrant) error {
-	current, err := readACL(rec.Path)
-	if err != nil {
-		return err
+func openChildNoFollow(dirfd int, name string, wantDir bool) (int, error) {
+	flags := syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if wantDir {
+		flags |= syscall.O_DIRECTORY
 	}
-	var errs []error
-	if rec.AccessAdded && current["user:"+rec.UID] == rec.AccessValue {
-		if err := aclWrite("-x", "u:"+rec.UID, "--", rec.Path); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	current, readErr := readACL(rec.Path)
-	if readErr != nil {
-		errs = append(errs, readErr)
-	} else if rec.DefaultAdded && current["default:user:"+rec.UID] == rec.DefaultValue {
-		if err := aclWrite("-x", "d:u:"+rec.UID, "--", rec.Path); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return syscall.Openat(dirfd, name, flags, 0)
 }
 
-func loadACLRegistry() (aclRegistry, error) {
-	var state aclRegistry
+func openAbsDirNoFollow(path string) (int, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return -1, fmt.Errorf("kanonik mutlak klasör yolu gerekli: %s", path)
+	}
+	fd, err := syscall.Open("/", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		next, e := syscall.Openat(fd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+		syscall.Close(fd)
+		if e != nil {
+			return -1, fmt.Errorf("%s bileşeni güvenli biçimde açılamadı: %w", part, e)
+		}
+		fd = next
+	}
+	return fd, nil
+}
+
+func sameStat(a, b syscall.Stat_t) bool { return a.Dev == b.Dev && a.Ino == b.Ino }
+func grantKey(dev, ino uint64, uid string) string {
+	return fmt.Sprintf("%d:%d:%s", dev, ino, uid)
+}
+func ownerKey(owner string, ref aclOwnerRef) string {
+	return owner + "|" + ref.Root + "|" + strconv.FormatUint(ref.RootDev, 10) + "|" + strconv.FormatUint(ref.RootIno, 10)
+}
+func hasOwnerRef(g aclGrant, owner string, ref aclOwnerRef) bool {
+	return slices.ContainsFunc(g.Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == ref.Root && o.RootDev == ref.RootDev && o.RootIno == ref.RootIno })
+}
+func grantIndexByInode(state aclRegistry, dev, ino uint64, uid string) int {
+	return slices.IndexFunc(state.Grants, func(g aclGrant) bool { return g.Dev == dev && g.Ino == ino && g.UID == uid })
+}
+
+func readACLRegistry() (aclRegistry, error) {
 	b, err := os.ReadFile(aclRegistryFile)
 	if os.IsNotExist(err) {
-		return aclRegistry{Version: 1}, nil
+		return aclRegistry{Version: 2}, nil
 	}
 	if err != nil {
-		return state, err
+		return aclRegistry{}, err
 	}
+	var state aclRegistry
 	if err := json.Unmarshal(b, &state); err != nil {
 		return state, fmt.Errorf("klasör ACL kayıt dosyası okunamadı: %w", err)
 	}
-	if state.Version != 1 {
-		return state, fmt.Errorf("desteklenmeyen klasör ACL kayıt sürümü: %d", state.Version)
+	if state.Version != 2 {
+		return state, fmt.Errorf("desteklenmeyen ACL kayıt sürümü: %d", state.Version)
 	}
 	return state, nil
 }
@@ -267,234 +409,636 @@ func saveACLRegistry(state aclRegistry) error {
 	return os.Rename(name, aclRegistryFile)
 }
 
-func grantIndex(state aclRegistry, path, uid string) int {
-	return slices.IndexFunc(state.Grants, func(g aclGrant) bool { return g.Path == path && g.UID == uid })
+func cloneACLRegistry(state aclRegistry) aclRegistry {
+	out := aclRegistry{Version: state.Version, Grants: make([]aclGrant, len(state.Grants))}
+	for i, g := range state.Grants {
+		out.Grants[i] = g
+		out.Grants[i].OriginalACL = bytes.Clone(g.OriginalACL)
+		out.Grants[i].AppliedACL = bytes.Clone(g.AppliedACL)
+		out.Grants[i].Owners = slices.Clone(g.Owners)
+	}
+	return out
 }
 
-func hasACLRef(g aclGrant, owner, root string) bool {
-	return slices.ContainsFunc(g.Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == root })
+func addOwnerRef(g *aclGrant, owner string, ref aclOwnerRef) {
+	if !hasOwnerRef(*g, owner, ref) {
+		g.Owners = append(g.Owners, ref)
+	}
 }
 
-func grantPath(state *aclRegistry, path, uid, access, owner, root string, dir, addDefault bool) (bool, error) {
-	i := grantIndex(*state, path, uid)
-	if i >= 0 {
-		g := &state.Grants[i]
-		current, err := readACL(path)
-		if err != nil {
-			return false, err
-		}
-		// Yalnızca Kutu'nun eklediği ACL hâlâ beklenen değerdeyse sıkılaştır.
-		if !strings.ContainsRune(access, 'w') && g.AccessAdded &&
-			current["user:"+uid] == g.AccessValue && strings.ContainsRune(g.AccessValue, 'w') {
-			oldValue := g.AccessValue
-			if err := aclWrite("-m", "u:"+uid+":"+access, "--", path); err != nil {
-				return false, err
-			}
-			after, err := readACL(path)
-			if err != nil || after["user:"+uid] == oldValue {
-				_ = aclWrite("-m", "u:"+uid+":"+oldValue, "--", path)
-				if err != nil {
-					return false, err
-				}
-				return false, fmt.Errorf("%s: ACL sıkılaştırması doğrulanamadı", path)
-			}
-			g.AccessValue = after["user:"+uid]
-			if err := saveACLRegistry(*state); err != nil {
-				g.AccessValue = oldValue
-				_ = aclWrite("-m", "u:"+uid+":"+oldValue, "--", path)
-				return false, err
-			}
-		}
-		if hasACLRef(*g, owner, root) {
-			return false, nil
-		}
-		g.Owners = append(g.Owners, aclOwnerRef{Owner: owner, Root: root})
-		if err := saveACLRegistry(*state); err != nil {
-			g.Owners = slices.DeleteFunc(g.Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == root })
-			return false, err
-		}
-		return true, nil
-	}
-	rec, changed, err := addACL(path, uid, access, dir && addDefault)
-	if err != nil || !changed {
-		return false, err
-	}
-	rec.Owners = []aclOwnerRef{{Owner: owner, Root: root}}
-	state.Grants = append(state.Grants, rec)
-	if err := saveACLRegistry(*state); err != nil {
-		_ = removeACLGrant(rec)
-		state.Grants = state.Grants[:len(state.Grants)-1]
-		return false, err
-	}
-	return true, nil
+func dropOwnerRef(g *aclGrant, owner string, ref aclOwnerRef) {
+	g.Owners = slices.DeleteFunc(g.Owners, func(o aclOwnerRef) bool {
+		return o.Owner == owner && o.Root == ref.Root && o.RootDev == ref.RootDev && o.RootIno == ref.RootIno
+	})
 }
 
-func removeACLRef(state *aclRegistry, path, uid, owner, root string) {
-	i := grantIndex(*state, path, uid)
-	if i < 0 {
-		return
-	}
-	g := &state.Grants[i]
-	g.Owners = slices.DeleteFunc(g.Owners, func(o aclOwnerRef) bool { return o.Owner == owner && o.Root == root })
-}
+func statMode(st syscall.Stat_t) uint32 { return uint32(st.Mode & 07777) }
 
-func rollbackGrant(state *aclRegistry, owner, root string, touched []string) error {
-	var errs []error
-	for _, key := range touched {
-		path, uid, _ := strings.Cut(key, "\x00")
-		removeACLRef(state, path, uid, owner, root)
-	}
-	kept := state.Grants[:0]
-	for _, g := range state.Grants {
-		if len(g.Owners) == 0 {
-			if err := removeACLGrant(g); err != nil {
-				errs = append(errs, err)
-				kept = append(kept, g)
-			}
-		} else {
-			kept = append(kept, g)
-		}
-	}
-	state.Grants = kept
-	if err := saveACLRegistry(*state); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
-}
-
-func insideSSH(path string) bool {
-	path = filepath.Clean(path)
-	for p := path; ; p = filepath.Dir(p) {
-		if filepath.Base(p) == ".ssh" {
-			return true
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			break
-		}
-	}
-	return false
-}
-
-func grantTree(host, uid, owner string) error {
-	if insideSSH(host) {
-		return fmt.Errorf("%s .ssh dizininin içinde; RW bağlantı için izin verilmiyor", host)
-	}
-	state, err := loadACLRegistry()
+func restoreACLFD(fd int, g aclGrant) error {
+	current, had, err := fdGetXattr(fd, aclXattrAccess)
 	if err != nil {
 		return err
 	}
-	// Gizli girdilerin, sembolik bağların ve özel dosyaların üst dizinlerini koru.
-	protected := map[string]bool{}
-	err = filepath.WalkDir(host, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == host {
-			return nil
-		}
-		excluded := strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 ||
-			(!entry.IsDir() && !entry.Type().IsRegular())
-		if !excluded {
-			return nil
-		}
-		for parent := filepath.Dir(path); within(parent, host); parent = filepath.Dir(parent) {
-			protected[parent] = true
-			if parent == host {
-				break
+	if !had {
+		return nil // ACL dosyası/düğümü silinmiş ya da yönetici ACL'yi kaldırmış
+	}
+	if bytes.Equal(current, g.AppliedACL) {
+		if g.HadACL {
+			if err := fdSetXattr(fd, aclXattrAccess, g.OriginalACL); err != nil {
+				return err
+			}
+		} else {
+			if err := fdRemoveXattr(fd, aclXattrAccess); err != nil {
+				return err
 			}
 		}
-		if entry.IsDir() {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("klasör içeriği güvenle taranamadı: %w", err)
+		return syscall.Fchmod(fd, g.OriginalMode)
 	}
 
-	var touched []string
-	rollback := func(cause error) error {
-		return errors.Join(cause, rollbackGrant(&state, owner, host, touched))
+	entries, err := parsePOSIXACL(current)
+	if err != nil {
+		return err
 	}
-	walkErr := filepath.WalkDir(host, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	i := aclUserIndex(entries, mustUID(g.UID))
+	if i < 0 || entries[i].Perm != g.UserPerm {
+		return nil // yönetici bu girdiyi değiştirmiş; üzerine yazma
+	}
+	updated, changed, err := removeNamedACL(current, mustUID(g.UID))
+	if err != nil || !changed {
+		return err
+	}
+	modeBefore := uint32(0)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	modeBefore = statMode(st)
+	if updated == nil {
+		if err := fdRemoveXattr(fd, aclXattrAccess); err != nil {
+			return err
 		}
-		if path != host && (strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 ||
-			(!entry.IsDir() && !entry.Type().IsRegular())) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		dir := entry.IsDir()
-		access, defaults := "rwX", dir && !protected[path]
-		if dir && protected[path] {
-			access = "rX" // içindeki gizli/özel girdi yeniden adlandırılamasın veya silinmesin
-		}
-		changed, err := grantPath(&state, path, uid, access, owner, host, dir, defaults)
+		return syscall.Fchmod(fd, modeBefore)
+	}
+	return fdSetXattr(fd, aclXattrAccess, updated)
+}
+
+func mustUID(s string) uint32 {
+	n, _ := strconv.ParseUint(s, 10, 32)
+	return uint32(n)
+}
+
+func applyGrantFD(state *aclRegistry, fd int, path, uid string, uidNum uint32, desired uint32, owner string, rootRef aclOwnerRef, seen map[string]bool) error {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	key := grantKey(uint64(st.Dev), st.Ino, uid)
+	seen[key] = true
+	if uint32(st.Uid) == uidNum {
+		// Bu UID nesnenin sahibidir; named-user ACL yerine user:: izinleri geçerlidir.
+		return nil
+	}
+	idx := grantIndexByInode(*state, uint64(st.Dev), st.Ino, uid)
+	current, had, err := fdGetXattr(fd, aclXattrAccess)
+	if err != nil {
+		return err
+	}
+	entries := baseACLEntries(statMode(st))
+	if had {
+		entries, err = parsePOSIXACL(current)
 		if err != nil {
 			return err
 		}
-		if changed {
-			touched = append(touched, path+"\x00"+uid)
+	}
+	userIndex := aclUserIndex(entries, uidNum)
+	if idx < 0 && userIndex >= 0 {
+		return nil // önceden var olan (KUTU tarafından kaydedilmemiş) ACL girdisine dokunma
+	}
+	var g aclGrant
+	if idx >= 0 {
+		g = state.Grants[idx]
+		if userIndex >= 0 && entries[userIndex].Perm != g.UserPerm {
+			return fmt.Errorf("%s: UID %s ACL girdisi dışarıdan değiştirilmiş; üzerine yazılmadı", path, uid)
+		}
+		if userIndex < 0 {
+			// ACL yöneticice kaldırılmışsa yeni durum başlangıç noktası kabul edilir.
+			g.HadACL, g.OriginalACL, g.OriginalMode = had, bytes.Clone(current), statMode(st)
+		}
+	} else {
+		g = aclGrant{
+			Path: path, UID: uid, Dev: uint64(st.Dev), Ino: st.Ino,
+			HadACL: had, OriginalACL: bytes.Clone(current), OriginalMode: statMode(st),
+		}
+	}
+	next, err := grantACL(current, had, statMode(st), uidNum, desired)
+	if err != nil {
+		return fmt.Errorf("%s: ACL hazırlanamadı: %w", path, err)
+	}
+	if err := fdSetXattr(fd, aclXattrAccess, next); err != nil {
+		return fmt.Errorf("%s: ACL yazılamadı: %w", path, err)
+	}
+	applied, appliedOK, err := fdGetXattr(fd, aclXattrAccess)
+	if err != nil || !appliedOK {
+		_ = fdSetXattr(fd, aclXattrAccess, current)
+		if err != nil { return err }
+		return fmt.Errorf("%s: ACL yazıldı ancak doğrulanamadı", path)
+	}
+	if idx < 0 {
+		state.Grants = append(state.Grants, g)
+		idx = len(state.Grants)-1
+	}
+	g = state.Grants[idx]
+	g.Path, g.UserPerm = path, uint16(desired&7)
+	g.AppliedACL = bytes.Clone(applied)
+	var after syscall.Stat_t
+	if err := syscall.Fstat(fd, &after); err != nil {
+		_ = fdSetXattr(fd, aclXattrAccess, current)
+		return err
+	}
+	g.AppliedMode = statMode(after)
+	addOwnerRef(&g, owner, rootRef)
+	state.Grants[idx] = g
+	return nil
+}
+
+func snapshotDir(fd int) ([]aclChild, bool, error) {
+	names, err := readDirNames(fd)
+	if err != nil {
+		return nil, false, err
+	}
+	children := make([]aclChild, 0, len(names))
+	protected := false
+	for _, name := range names {
+		st, err := statAtNoFollow(fd, name)
+		if err != nil {
+			return nil, false, fmt.Errorf("%s dizini taranırken %q değişti: %w", name, name, err)
+		}
+		kind := st.Mode & syscall.S_IFMT
+		excluded := strings.HasPrefix(name, ".") || kind == syscall.S_IFLNK || (kind != syscall.S_IFDIR && kind != syscall.S_IFREG)
+		if excluded {
+			protected = true
+		}
+		children = append(children, aclChild{name: name, mode: st.Mode, dev: uint64(st.Dev), ino: st.Ino})
+	}
+	return children, protected, nil
+}
+
+func sameChildren(a, b []aclChild) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanupTrackedSubtree(fd int, path, uid, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool) error {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	key := grantKey(uint64(st.Dev), st.Ino, uid)
+	seen[key] = true
+	if idx := grantIndexByInode(*state, uint64(st.Dev), st.Ino, uid); idx >= 0 {
+		g := &state.Grants[idx]
+		if hasOwnerRef(*g, owner, rootRef) {
+			if len(g.Owners) == 1 {
+				if err := restoreACLFD(fd, *g); err != nil {
+					return fmt.Errorf("%s: ACL geri alınamadı: %w", path, err)
+				}
+			}
+			dropOwnerRef(g, owner, rootRef)
+			if len(g.Owners) == 0 {
+				state.Grants = slices.Delete(state.Grants, idx, idx+1)
+			}
+		}
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return nil
+	}
+	names, err := readDirNames(fd)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		childStat, err := statAtNoFollow(fd, name)
+		if err != nil {
+			continue // silinen girdiler için ACL nesnesi kalmaz
+		}
+		kind := childStat.Mode & syscall.S_IFMT
+		if kind != syscall.S_IFDIR && kind != syscall.S_IFREG {
+			continue
+		}
+		child, err := openChildNoFollow(fd, name, kind == syscall.S_IFDIR)
+		if err != nil {
+			continue
+		}
+		var opened syscall.Stat_t
+		if err := syscall.Fstat(child, &opened); err == nil && sameStat(childStat, opened) {
+			err = cleanupTrackedSubtree(child, filepath.Join(path, name), uid, owner, rootRef, state, seen)
+		}
+		syscall.Close(child)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walkGrantDir(fd int, path, uid string, uidNum uint32, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool) error {
+	children, protected, err := snapshotDir(fd)
+	if err != nil {
+		return err
+	}
+	for _, childInfo := range children {
+		kind := childInfo.mode & syscall.S_IFMT
+		childPath := filepath.Join(path, childInfo.name)
+		if strings.HasPrefix(childInfo.name, ".") {
+			if kind == syscall.S_IFDIR || kind == syscall.S_IFREG {
+				child, e := openChildNoFollow(fd, childInfo.name, kind == syscall.S_IFDIR)
+				if e == nil {
+					var opened syscall.Stat_t
+					if e = syscall.Fstat(child, &opened); e == nil && uint64(opened.Dev) == childInfo.dev && opened.Ino == childInfo.ino {
+						e = cleanupTrackedSubtree(child, childPath, uid, owner, rootRef, state, seen)
+					}
+					syscall.Close(child)
+					if e != nil { return e }
+				}
+			}
+			continue
+		}
+		if kind != syscall.S_IFDIR && kind != syscall.S_IFREG {
+			continue
+		}
+		child, err := openChildNoFollow(fd, childInfo.name, kind == syscall.S_IFDIR)
+		if err != nil {
+			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOENT) {
+				protected = true
+				continue
+			}
+			return err
+		}
+		var opened syscall.Stat_t
+		if err := syscall.Fstat(child, &opened); err != nil {
+			syscall.Close(child)
+			return err
+		}
+		if uint64(opened.Dev) != childInfo.dev || opened.Ino != childInfo.ino {
+			syscall.Close(child)
+			protected = true
+			continue
+		}
+		if kind == syscall.S_IFDIR {
+			err = walkGrantDir(child, childPath, uid, uidNum, owner, rootRef, state, seen)
+		} else {
+			err = applyGrantFD(state, child, childPath, uid, uidNum, 6, owner, rootRef, seen)
+		}
+		syscall.Close(child)
+		if err != nil {
+			return err
+		}
+	}
+	after, afterProtected, err := snapshotDir(fd)
+	if err != nil {
+		return err
+	}
+	if !sameChildren(children, after) {
+		return fmt.Errorf("%s tarama sırasında değişti; ACL işlemi geri alındı", path)
+	}
+	protected = protected || afterProtected
+	dirPerm := uint32(7)
+	if protected {
+		// POSIX ACL'de dosya silme/yeniden adlandırma yetkisi üst dizindedir.
+		// Yalnızca gizli/özel girdinin doğrudan bulunduğu dizin kısıtlanır.
+		dirPerm = 5
+	}
+	return applyGrantFD(state, fd, path, uid, uidNum, dirPerm, owner, rootRef, seen)
+}
+
+func removeOwnerAtFD(fd int, path, uid, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool) error {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	key := grantKey(uint64(st.Dev), st.Ino, uid)
+	seen[key] = true
+	idx := grantIndexByInode(*state, uint64(st.Dev), st.Ino, uid)
+	if idx >= 0 && hasOwnerRef(state.Grants[idx], owner, rootRef) {
+		g := &state.Grants[idx]
+		if len(g.Owners) == 1 {
+			if err := restoreACLFD(fd, *g); err != nil {
+				return fmt.Errorf("%s: ACL geri alınamadı: %w", path, err)
+			}
+		}
+		dropOwnerRef(g, owner, rootRef)
+		if len(g.Owners) == 0 {
+			state.Grants = slices.Delete(state.Grants, idx, idx+1)
+		}
+	}
+	return nil
+}
+
+func walkRevokeDir(fd int, path, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool) error {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	for i := range state.Grants {
+		g := &state.Grants[i]
+		if g.Dev == uint64(st.Dev) && g.Ino == st.Ino && hasOwnerRef(*g, owner, rootRef) {
+			if len(g.Owners) == 1 {
+				if err := restoreACLFD(fd, *g); err != nil {
+					return fmt.Errorf("%s: ACL geri alınamadı: %w", path, err)
+				}
+			}
+			dropOwnerRef(g, owner, rootRef)
+			seen[grantKey(g.Dev, g.Ino, g.UID)] = true
+		}
+	}
+	state.Grants = slices.DeleteFunc(state.Grants, func(g aclGrant) bool { return len(g.Owners) == 0 })
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return nil
+	}
+	names, err := readDirNames(fd)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		childStat, err := statAtNoFollow(fd, name)
+		if err != nil {
+			continue // dosya silinmişse ACL nesnesi de artık yok
+		}
+		kind := childStat.Mode & syscall.S_IFMT
+		if kind != syscall.S_IFDIR && kind != syscall.S_IFREG {
+			continue // sembolik bağ ve özel dosya takip edilmez
+		}
+		child, err := openChildNoFollow(fd, name, kind == syscall.S_IFDIR)
+		if err != nil {
+			continue
+		}
+		var opened syscall.Stat_t
+		if err := syscall.Fstat(child, &opened); err == nil && sameStat(childStat, opened) {
+			err = walkRevokeDir(child, filepath.Join(path, name), owner, rootRef, state, seen)
+		}
+		syscall.Close(child)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pruneMissingRefs(state *aclRegistry, owner string, rootRef aclOwnerRef, seen map[string]bool) {
+	for i := len(state.Grants)-1; i >= 0; i-- {
+		g := &state.Grants[i]
+		if !hasOwnerRef(*g, owner, rootRef) || seen[grantKey(g.Dev, g.Ino, g.UID)] {
+			continue
+		}
+		st, err := os.Lstat(g.Path)
+		if os.IsNotExist(err) || err == nil && (uint64(st.Sys().(*syscall.Stat_t).Dev) != g.Dev || st.Sys().(*syscall.Stat_t).Ino != g.Ino) {
+			dropOwnerRef(g, owner, rootRef)
+			if len(g.Owners) == 0 {
+				state.Grants = slices.Delete(state.Grants, i, i+1)
+			}
+		}
+	}
+}
+
+func rollbackGrantChanges(rootFD int, rootPath, owner string, rootRef aclOwnerRef, before, current *aclRegistry) error {
+	oldByKey := map[string]aclGrant{}
+	for _, g := range before.Grants {
+		oldByKey[grantKey(g.Dev, g.Ino, g.UID)] = g
+	}
+	var errs []error
+	var visit func(int, string) error
+	visit = func(fd int, path string) error {
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil { return err }
+		for i := range current.Grants {
+			g := &current.Grants[i]
+			if g.Dev != uint64(st.Dev) || g.Ino != st.Ino || !hasOwnerRef(*g, owner, rootRef) { continue }
+			old, existed := oldByKey[grantKey(g.Dev, g.Ino, g.UID)]
+			if !existed {
+				if err := restoreACLFD(fd, *g); err != nil { errs = append(errs, err) }
+			} else if !bytes.Equal(g.AppliedACL, old.AppliedACL) {
+				if err := fdSetXattr(fd, aclXattrAccess, old.AppliedACL); err != nil { errs = append(errs, err) }
+				_ = syscall.Fchmod(fd, old.AppliedMode)
+			}
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR { return nil }
+		names, err := readDirNames(fd)
+		if err != nil { return err }
+		for _, name := range names {
+			cs, e := statAtNoFollow(fd, name)
+			if e != nil { continue }
+			kind := cs.Mode & syscall.S_IFMT
+			if kind != syscall.S_IFDIR && kind != syscall.S_IFREG { continue }
+			cfd, e := openChildNoFollow(fd, name, kind == syscall.S_IFDIR)
+			if e != nil { continue }
+			var opened syscall.Stat_t
+			if e = syscall.Fstat(cfd, &opened); e == nil && sameStat(cs, opened) {
+				e = visit(cfd, filepath.Join(path, name))
+			}
+			syscall.Close(cfd)
+			if e != nil { return e }
 		}
 		return nil
-	})
-	if walkErr != nil {
-		return rollback(walkErr)
+	}
+	if err := visit(rootFD, rootPath); err != nil { errs = append(errs, err) }
+	return errors.Join(errs...)
+}
+
+func grantWriteMany(host string, uids []string, owner string) error {
+	real, err := filepath.EvalSymlinks(host)
+	if err != nil || real != host {
+		return fmt.Errorf("%s klasörü değişmiş veya sembolik bağ olmuş", host)
+	}
+	if insideSSH(host) {
+		return fmt.Errorf("%s .ssh dizininin içinde; RW bağlantı için izin verilmiyor", host)
+	}
+	rootFD, err := openAbsDirNoFollow(host)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(rootFD)
+	var rootStat syscall.Stat_t
+	if err := syscall.Fstat(rootFD, &rootStat); err != nil {
+		return err
+	}
+	rootRef := aclOwnerRef{Owner: owner, Root: host, RootDev: uint64(rootStat.Dev), RootIno: rootStat.Ino}
+	state, err := readACLRegistry()
+	if err != nil {
+		return err
+	}
+	before := cloneACLRegistry(state)
+	seen := map[string]bool{}
+	unique := slices.Clone(uids)
+	slices.Sort(unique)
+	unique = slices.Compact(unique)
+	for _, uid := range unique {
+		n, err := strconv.ParseUint(uid, 10, 32)
+		if err != nil || n == 0 {
+			_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+			return fmt.Errorf("geçersiz konteyner UID: %q", uid)
+		}
+		if err := walkGrantDir(rootFD, host, uid, uint32(n), owner, rootRef, &state, seen); err != nil {
+			_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+			return errors.Join(err, saveACLRegistry(before))
+		}
+	}
+	checkFD, err := openAbsDirNoFollow(host)
+	if err != nil {
+		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+		return errors.Join(err, saveACLRegistry(before))
+	}
+	var checkStat syscall.Stat_t
+	err = syscall.Fstat(checkFD, &checkStat)
+	syscall.Close(checkFD)
+	if err != nil || !sameStat(rootStat, checkStat) {
+		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+		return errors.Join(errors.New("klasör yolu ACL işlemi sırasında başka bir nesneye dönüştü; değişiklikler geri alındı"), err, saveACLRegistry(before))
+	}
+	pruneMissingRefs(&state, owner, rootRef, seen)
+	if err := saveACLRegistry(state); err != nil {
+		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+		return errors.Join(err, saveACLRegistry(before))
 	}
 	return nil
 }
 
 func grantWrite(host, uid, owner string) error {
-	if _, err := strconv.Atoi(uid); err != nil {
-		return err
-	}
-	if insideSSH(host) {
-		return fmt.Errorf("%s .ssh dizininin içinde; RW bağlantı için izin verilmiyor", host)
-	}
-	info, err := os.Stat(host)
+	return grantWriteMany(host, []string{uid}, owner)
+}
+
+func revokeOwnerRoot(owner string, rootRef aclOwnerRef) error {
+	state, err := readACLRegistry()
 	if err != nil {
 		return err
 	}
-	users := []string{uid}
-	if s, ok := info.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
-		hostUID := strconv.Itoa(int(s.Uid))
-		if !slices.Contains(users, hostUID) {
-			users = append(users, hostUID)
+	rootFD, err := openAbsDirNoFollow(rootRef.Root)
+	if os.IsNotExist(err) {
+		for i := len(state.Grants)-1; i >= 0; i-- {
+			g := &state.Grants[i]
+			if hasOwnerRef(*g, owner, rootRef) {
+				dropOwnerRef(g, owner, rootRef)
+				if len(g.Owners) == 0 {
+					state.Grants = slices.Delete(state.Grants, i, i+1)
+				}
+			}
 		}
+		return saveACLRegistry(state)
 	}
-	for _, u := range users {
-		if err := grantTree(host, u, owner); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
-	return nil
+	defer syscall.Close(rootFD)
+	var rootStat syscall.Stat_t
+	if err := syscall.Fstat(rootFD, &rootStat); err != nil {
+		return err
+	}
+	if uint64(rootStat.Dev) != rootRef.RootDev || rootStat.Ino != rootRef.RootIno {
+		return fmt.Errorf("%s klasörünün kimliği değişmiş; ACL otomatik geri alınmadı", rootRef.Root)
+	}
+	seen := map[string]bool{}
+	if err := walkRevokeDir(rootFD, rootRef.Root, owner, rootRef, &state, seen); err != nil {
+		return err
+	}
+	pruneMissingRefs(&state, owner, rootRef, seen)
+	return saveACLRegistry(state)
 }
 
-// hasSSH .ssh klasörünü tüm derinliklerde, gizli dizinlerin içinde de arar.
-// Okuma hatasında güvenli tarafta kalıp risk var kabul eder. Sembolik bağları izlemez.
+func revokeStaleACL(owner string, activeRoots []string) error {
+	state, err := readACLRegistry()
+	if err != nil {
+		return err
+	}
+	active := map[string]bool{}
+	for _, path := range activeRoots {
+		fd, e := openAbsDirNoFollow(path)
+		if e != nil { continue }
+		var st syscall.Stat_t
+		e = syscall.Fstat(fd, &st)
+		syscall.Close(fd)
+		if e == nil {
+			active[ownerKey(owner, aclOwnerRef{Root: path, RootDev: uint64(st.Dev), RootIno: st.Ino})] = true
+		}
+	}
+	refs := []aclOwnerRef{}
+	for _, g := range state.Grants {
+		for _, ref := range g.Owners {
+			if ref.Owner == owner && !active[ownerKey(owner, ref)] && !slices.ContainsFunc(refs, func(x aclOwnerRef) bool { return x.Root == ref.Root && x.RootDev == ref.RootDev && x.RootIno == ref.RootIno }) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	var errs []error
+	for _, ref := range refs {
+		if err := revokeOwnerRoot(owner, ref); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func revokeAppACL(app string) error {
+	state, err := readACLRegistry()
+	if err != nil {
+		return err
+	}
+	type pair struct { owner string; ref aclOwnerRef }
+	var refs []pair
+	prefix := app + "::"
+	for _, g := range state.Grants {
+		for _, ref := range g.Owners {
+			if strings.HasPrefix(ref.Owner, prefix) && !slices.ContainsFunc(refs, func(p pair) bool { return p.owner == ref.Owner && p.ref.Root == ref.Root && p.ref.RootDev == ref.RootDev && p.ref.RootIno == ref.RootIno }) {
+				refs = append(refs, pair{ref.Owner, ref})
+			}
+		}
+	}
+	var errs []error
+	for _, p := range refs {
+		if err := revokeOwnerRoot(p.owner, p.ref); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// hasSSH .ssh klasörünü tüm derinliklerde, gizli dizinlerin altında da arar.
+// Okuma hatasında güvenli tarafta kalır ve risk var kabul eder.
 func hasSSH(dir string) bool {
 	if insideSSH(dir) {
 		return true
 	}
 	found := false
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if path != dir && entry.Name() == ".ssh" {
 			found = true
-			return fs.SkipAll
+			return filepath.SkipAll
 		}
 		return nil
 	})
 	return found || err != nil
 }
 
-// processUsers: /proc/*/status satırlarından root olmayan "uid:gid" çiftleri
+func insideSSH(path string) bool {
+	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+		if filepath.Base(p) == ".ssh" {
+			return true
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return false
+		}
+	}
+}
+
 func processUsers(status string) (l []string) {
 	uid := ""
 	for _, line := range strings.Split(status, "\n") {
@@ -504,7 +1048,7 @@ func processUsers(status string) (l []string) {
 		}
 		switch f[0] {
 		case "Uid:":
-			uid = f[2]
+			uid = f[2] // etkin kimlik
 		case "Gid:":
 			if u := uid + ":" + f[2]; uid != "" && uid != "0" && !slices.Contains(l, u) {
 				l = append(l, u)
@@ -514,7 +1058,6 @@ func processUsers(status string) (l []string) {
 	return l
 }
 
-// canWrite: konteyner içinde o kullanıcıyla deneme dosyası oluşturup siler (ACL de hesaba katılır)
 func canWrite(name, user, target string) bool {
 	return exec.Command("podman", "exec", "--user", user, name, "sh", "-c",
 		`f="$1/.kutu-yazma-$$"; : > "$f" && rm -f "$f"`, "sh", target).Run() == nil
@@ -522,34 +1065,47 @@ func canWrite(name, user, target string) bool {
 
 func checkWrite(app, svc, name string, folders []string, grant bool) {
 	out, _ := exec.Command("podman", "exec", name, "sh", "-c", "cat /proc/[0-9]*/status 2>/dev/null").Output()
-	users := processUsers(string(out))
+	var users []string
+	for _, u := range processUsers(string(out)) {
+		uid, _, _ := strings.Cut(u, ":")
+		if !slices.Contains(users, uid) {
+			users = append(users, uid)
+		}
+	}
 	owner := app + "::" + svc
 	for _, f := range folders {
 		host, target, write, err := splitFolder(f)
 		if err != nil || !write {
 			continue
 		}
-		for _, u := range users {
-			uid, _, _ := strings.Cut(u, ":")
-			if grant {
-				// Her ayar uygulamasında yeniden tara: sonradan eklenen gizli yollar
-				// üst dizinlerdeki daha önce verilmiş yazma ACL'sini sıkılaştırabilsin.
-				if err := grantWrite(host, uid, owner); err != nil {
-					fmt.Printf("  ! %s: izin verilemedi: %v\n", host, err)
+		if grant {
+			// Uygulama tarama sırasında dosya taşıyıp ACL kapsamını değiştirmesin.
+			paused := false
+			if boxState(name) == "true" {
+				if err := podman("pause", name); err != nil {
+					fmt.Printf("  ! %s: konteyner duraklatılamadı; ACL verilmedi: %v\n", host, err)
 					continue
 				}
+				paused = true
 			}
+			err = grantWriteMany(host, users, owner)
+			if paused {
+				err = errors.Join(err, podman("unpause", name))
+			}
+			if err != nil {
+				fmt.Printf("  ! %s: yazma izni uygulanamadı: %v\n", host, err)
+				continue
+			}
+		}
+		for _, u := range processUsers(string(out)) {
 			if canWrite(name, u, target) {
 				continue
 			}
-			if !grant {
-				fmt.Printf("  ! %s: uygulama kullanıcısı (%s) yazamıyor. \"Yazma izni ver\" kutusuyla yeniden uygula\n", host, u)
-				continue
-			}
-			fmt.Printf("  ! %s: bağlama kökünde yazma denemesi başarısız; korumalı üst klasör veya mevcut ACL yazmayı engelliyor\n", host)
+			fmt.Printf("  ! %s: uygulama kullanıcısı (%s) bağlama köküne yazamıyor; aynı dizinde gizli/özel dosya varsa bu dizin bilinçli olarak salt okunur bırakılır\n", host, u)
 		}
 	}
 }
+
 func writableFolderRoots(folders []string) []string {
 	var roots []string
 	for _, f := range folders {
@@ -559,42 +1115,4 @@ func writableFolderRoots(folders []string) []string {
 		}
 	}
 	return roots
-}
-
-// RW bağlantısı kaldırılınca owner referansı düşürülür. Aynı ACL başka servisçe
-// kullanılıyorsa son referans da kalkana kadar izin korunur.
-func revokeStaleACL(owner string, activeRoots []string) error {
-	state, err := loadACLRegistry()
-	if err != nil {
-		return err
-	}
-	active := map[string]bool{}
-	for _, root := range activeRoots {
-		active[root] = true
-	}
-	kept := make([]aclGrant, 0, len(state.Grants))
-	var errs []error
-	for _, g := range state.Grants {
-		owners := g.Owners[:0]
-		for _, ref := range g.Owners {
-			if ref.Owner == owner && !active[ref.Root] {
-				continue
-			}
-			owners = append(owners, ref)
-		}
-		g.Owners = owners
-		if len(g.Owners) == 0 {
-			if err := removeACLGrant(g); err != nil {
-				errs = append(errs, fmt.Errorf("%s (UID %s): %w", g.Path, g.UID, err))
-				kept = append(kept, g) // başarısız geri alma kaydı kaybolmasın
-			}
-			continue
-		}
-		kept = append(kept, g)
-	}
-	state.Grants = kept
-	if err := saveACLRegistry(state); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
 }
