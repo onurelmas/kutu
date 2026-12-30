@@ -111,6 +111,11 @@ func deleteApp(a App, dir string) error {
 		removeSecrets(u.Name, u.Svc)
 		done("%s silindi", label)
 	}
+	// Uygulama tamamen silinmeden önce ona ait host ACL izinlerini geri al.
+	// ACL geri alma başarısızsa ayar kaydını silme; daha sonra yeniden denenebilsin.
+	if err := revokeAppACL(a.Name); err != nil {
+		return fmt.Errorf("konteynerler durduruldu ama sunucu klasörü izinleri geri alınamadı: %w", err)
+	}
 	var errs []error
 	for _, p := range []string{taskFile(a.Name), settingFile(a.Name), stopMark(a.Name), candidate(a.Name), previous(a.Name), dir} {
 		errs = append(errs, os.RemoveAll(p))
