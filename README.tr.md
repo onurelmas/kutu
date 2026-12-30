@@ -254,9 +254,9 @@ Güncellemeden sonra **Kaynaklar > Sağlık** ekranındaki sorunlu satırları g
 
 Uygulama ayarlarından host klasörü `ro` veya `rw` olarak bağlanabilir. `rw` için **Yazma izni ver** seçildiğinde KUTU, uygulamanın kullandığı UID'lere POSIX ACL ekler.
 
-- ACL yalnızca normal dosya ve klasörlerde uygulanır. Gizli girdiler (`.env`, `.git` vb.), sembolik bağlar ve özel dosyalar doğrudan ACL kapsamına alınmaz.
-- Gizli/özel bir girdinin doğrudan bulunduğu dizin, bu girdinin silinmesini veya yeniden adlandırılmasını önlemek için uygulama açısından salt okunur kalır. O dizindeki mevcut görünür normal dosyalar ayrı ACL ile düzenlenebilir; ancak o dizinde yeni dosya oluşturulamaz veya dosya silinemez.
-- ACL eklemek, gizli dosyaya okuma yasağı koymaz. Dosyanın mevcut sahibi, modu ve ACL'si uygulama UID'sine okuma izni veriyorsa dosya okunabilir.
+- Görünür normal dosya ve dizinlerde uygulama UID'sine yazma ACL'si verilir. Gizli normal dosya/dizinlere (`.env`, `.git`, `.ssh` vb.) uygulama UID'si için açık `---` ACL girdisi eklenir; böylece normal modun (`0644` gibi) sağladığı okuma erişimi de engellenir.
+- Önceden var olan aynı UID ACL girdisi ve dosyanın sahibi olan UID'nin `user::` izinleri üzerine yazılmaz. Bu istisnalarda KUTU mevcut izinleri korur; dolayısıyla önceden verilmiş bir ACL, gizli dosyanın erişilebilir kalmasına neden olabilir.
+- Sembolik bağlara ve özel dosyalara ACL uygulanmaz. Bunları doğrudan içeren dizin yalnızca kendisi için `r-x` alır; üst dizin ağacının tamamı kilitlenmez. Görünür normal dosyalar ayrı ACL'leriyle düzenlenebilir.
 - KUTU varsayılan ACL eklemez. Uygulama kendi oluşturduğu dosyalara yazabilir; host üzerinden sonradan oluşturulan/değiştirilen dosyalar için klasör ayarını **Yazma izni ver** seçili olarak yeniden uygulayın.
 - KUTU eklediği ACL kayıtlarını inode kimliğiyle takip eder; uygulamanın servis veya klasör bağlantısı kaldırılırken yalnızca KUTU'nun yönettiği izinleri geri alır. Aynı izni kullanan başka bir servis varsa son referans kaldırılana kadar korur.
 
