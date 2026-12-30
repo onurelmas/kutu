@@ -811,10 +811,23 @@ func pruneMissingRefs(state *aclRegistry, owner string, rootRef aclOwnerRef, see
 			continue
 		}
 		st, err := os.Lstat(g.Path)
-		if os.IsNotExist(err) || err == nil && (uint64(st.Sys().(*syscall.Stat_t).Dev) != g.Dev || st.Sys().(*syscall.Stat_t).Ino != g.Ino) {
+		if os.IsNotExist(err) {
+			// Dosya silindiyse ACL xattr da artık yoktur; kayıt güvenle temizlenebilir.
 			dropOwnerRef(g, owner, rootRef)
 			if len(g.Owners) == 0 {
 				state.Grants = slices.Delete(state.Grants, i, i+1)
+			}
+			continue
+		}
+		if err == nil {
+			current, ok := st.Sys().(*syscall.Stat_t)
+			if ok && (uint64(current.Dev) != g.Dev || current.Ino != g.Ino) {
+				// Aynı yolda yeni inode var: eski dosya değiştirildi. Eski inode
+				// artık bağlı değilse ACL onunla birlikte yok olmuştur.
+				dropOwnerRef(g, owner, rootRef)
+				if len(g.Owners) == 0 {
+					state.Grants = slices.Delete(state.Grants, i, i+1)
+				}
 			}
 		}
 	}
@@ -882,11 +895,26 @@ func grantWriteMany(host string, uids []string, owner string) error {
 		return err
 	}
 	rootRef := aclOwnerRef{Owner: owner, Root: host, RootDev: uint64(rootStat.Dev), RootIno: rootStat.Ino}
+	// Önceki sürümde host klasörünün sahibi de içerikleri düzenleyebiliyordu;
+	// bu davranışı koru, ancak root UID için ACL üretme.
+	uids = slices.Clone(uids)
+	if rootStat.Uid != 0 {
+		uids = append(uids, strconv.FormatUint(uint64(rootStat.Uid), 10))
+	}
 	state, err := readACLRegistry()
 	if err != nil {
 		return err
 	}
 	before := cloneACLRegistry(state)
+	rollback := func(cause error) error {
+		rbErr := rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
+		if rbErr != nil {
+			// Geri alma tamamlanamadıysa uygulanan ACL kayıtlarını kaybetme;
+			// sonraki işlemde yeniden denenebilsin.
+			return errors.Join(cause, fmt.Errorf("ACL geri alma tamamlanamadı; kayıtlar korundu: %w", rbErr), saveACLRegistry(state))
+		}
+		return errors.Join(cause, saveACLRegistry(before))
+	}
 	seen := map[string]bool{}
 	unique := slices.Clone(uids)
 	slices.Sort(unique)
@@ -894,30 +922,25 @@ func grantWriteMany(host string, uids []string, owner string) error {
 	for _, uid := range unique {
 		n, err := strconv.ParseUint(uid, 10, 32)
 		if err != nil || n == 0 {
-			_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
-			return fmt.Errorf("geçersiz konteyner UID: %q", uid)
+			return rollback(fmt.Errorf("geçersiz konteyner UID: %q", uid))
 		}
 		if err := walkGrantDir(rootFD, host, uid, uint32(n), owner, rootRef, &state, seen); err != nil {
-			_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
-			return errors.Join(err, saveACLRegistry(before))
+			return rollback(err)
 		}
 	}
 	checkFD, err := openAbsDirNoFollow(host)
 	if err != nil {
-		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
-		return errors.Join(err, saveACLRegistry(before))
+		return rollback(err)
 	}
 	var checkStat syscall.Stat_t
 	err = syscall.Fstat(checkFD, &checkStat)
 	syscall.Close(checkFD)
 	if err != nil || !sameStat(rootStat, checkStat) {
-		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
-		return errors.Join(errors.New("klasör yolu ACL işlemi sırasında başka bir nesneye dönüştü; değişiklikler geri alındı"), err, saveACLRegistry(before))
+		return rollback(errors.Join(errors.New("klasör yolu ACL işlemi sırasında başka bir nesneye dönüştü"), err))
 	}
 	pruneMissingRefs(&state, owner, rootRef, seen)
 	if err := saveACLRegistry(state); err != nil {
-		_ = rollbackGrantChanges(rootFD, host, owner, rootRef, &before, &state)
-		return errors.Join(err, saveACLRegistry(before))
+		return rollback(err)
 	}
 	return nil
 }
@@ -1092,6 +1115,10 @@ func checkWrite(app, svc, name string, folders []string, grant bool) {
 			continue
 		}
 		if grant {
+			if len(users) == 0 {
+				fmt.Printf("  ! %s: konteyner UID bilgisi okunamadı; mevcut ACL kayıtları değiştirilmedi\n", host)
+				continue
+			}
 			// Uygulama tarama sırasında dosya taşıyıp ACL kapsamını değiştirmesin.
 			paused := false
 			if boxState(name) == "true" {
