@@ -573,6 +573,65 @@ func applyGrantFD(state *aclRegistry, fd int, path, uid string, uidNum uint32, d
 	return nil
 }
 
+
+func inodeNodeKey(dev, ino uint64) string {
+	return fmt.Sprintf("%d:%d", dev, ino)
+}
+
+// collectHiddenInodes gizli bir yolun altındaki tüm normal inode'ları toplar.
+// Böylece gizli dosyanın görünür bir hard link'i olsa bile aynı inode açılmaz.
+func collectHiddenInodes(fd int, hiddenParent bool, out map[string]bool) error {
+	names, err := readDirNames(fd)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		st, err := statAtNoFollow(fd, name)
+		if err != nil {
+			return fmt.Errorf("%q taranırken değişti: %w", name, err)
+		}
+		kind := st.Mode & syscall.S_IFMT
+		hidden := hiddenParent || strings.HasPrefix(name, ".")
+		if hidden && (kind == syscall.S_IFDIR || kind == syscall.S_IFREG) {
+			out[inodeNodeKey(uint64(st.Dev), st.Ino)] = true
+		}
+		if kind != syscall.S_IFDIR {
+			continue
+		}
+		child, err := openChildNoFollow(fd, name, true)
+		if err != nil {
+			return fmt.Errorf("%q güvenli açılamadı: %w", name, err)
+		}
+		var opened syscall.Stat_t
+		if err := syscall.Fstat(child, &opened); err != nil {
+			syscall.Close(child)
+			return err
+		}
+		if !sameStat(st, opened) {
+			syscall.Close(child)
+			return fmt.Errorf("%q tarama sırasında başka bir inode oldu", name)
+		}
+		err = collectHiddenInodes(child, hidden, out)
+		syscall.Close(child)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameInodeSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if !b[key] {
+			return false
+		}
+	}
+	return true
+}
+
 func snapshotDir(fd int) ([]aclChild, bool, error) {
 	names, err := readDirNames(fd)
 	if err != nil {
@@ -661,7 +720,7 @@ func cleanupTrackedSubtree(fd int, path, uid, owner string, rootRef aclOwnerRef,
 	return nil
 }
 
-func walkGrantDir(fd int, path, uid string, uidNum uint32, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool) error {
+func walkGrantDir(fd int, path, uid string, uidNum uint32, owner string, rootRef aclOwnerRef, state *aclRegistry, seen map[string]bool, hiddenInodes map[string]bool) error {
 	children, protected, err := snapshotDir(fd)
 	if err != nil {
 		return err
@@ -717,9 +776,13 @@ func walkGrantDir(fd int, path, uid string, uidNum uint32, owner string, rootRef
 			continue
 		}
 		if kind == syscall.S_IFDIR {
-			err = walkGrantDir(child, childPath, uid, uidNum, owner, rootRef, state, seen)
+			err = walkGrantDir(child, childPath, uid, uidNum, owner, rootRef, state, seen, hiddenInodes)
 		} else {
-			err = applyGrantFD(state, child, childPath, uid, uidNum, 6, owner, rootRef, seen)
+			desired := uint32(6)
+			if hiddenInodes[inodeNodeKey(uint64(opened.Dev), opened.Ino)] {
+				desired = 0 // başka bir gizli ad aynı inode'a işaret ediyor
+			}
+			err = applyGrantFD(state, child, childPath, uid, uidNum, desired, owner, rootRef, seen)
 		}
 		syscall.Close(child)
 		if err != nil {
@@ -927,6 +990,10 @@ func grantWriteMany(host string, uids []string, owner string) error {
 		}
 		return errors.Join(cause, saveACLRegistry(before))
 	}
+	hiddenInodes := map[string]bool{}
+	if err := collectHiddenInodes(rootFD, false, hiddenInodes); err != nil {
+		return fmt.Errorf("gizli girdiler taranamadı, ACL değişmedi: %w", err)
+	}
 	seen := map[string]bool{}
 	unique := slices.Clone(uids)
 	slices.Sort(unique)
@@ -936,9 +1003,16 @@ func grantWriteMany(host string, uids []string, owner string) error {
 		if err != nil || n == 0 {
 			return rollback(fmt.Errorf("geçersiz konteyner UID: %q", uid))
 		}
-		if err := walkGrantDir(rootFD, host, uid, uint32(n), owner, rootRef, &state, seen); err != nil {
+		if err := walkGrantDir(rootFD, host, uid, uint32(n), owner, rootRef, &state, seen, hiddenInodes); err != nil {
 			return rollback(err)
 		}
+	}
+	hiddenAfter := map[string]bool{}
+	if err := collectHiddenInodes(rootFD, false, hiddenAfter); err != nil {
+		return rollback(fmt.Errorf("gizli girdiler tarama sırasında değişti: %w", err))
+	}
+	if !sameInodeSet(hiddenInodes, hiddenAfter) {
+		return rollback(errors.New("gizli inode kümesi ACL taraması sırasında değişti; ACL işlemi geri alındı"))
 	}
 	checkFD, err := openAbsDirNoFollow(host)
 	if err != nil {
