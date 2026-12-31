@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"embed"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+// Torrent şablonunun imaj dosyaları
+//
+//go:embed sablon/torrent
+var torrentDir embed.FS
 
 // Hazır şablonlar normal yükleme hattından geçer. İmaj sürümleri sabittir.
 func templateFiles(kind, name, pass string, port int) (map[string]string, bool) {
@@ -20,6 +26,15 @@ func templateFiles(kind, name, pass string, port int) (map[string]string, bool) 
 		s = Service{Name: "web", Port: 80, HostPort: port, RAM: "128m", Health: "/"}
 		files["Dockerfile"] = "FROM docker.io/library/nginx:1.30.9-alpine\nCOPY index.html /usr/share/nginx/html/\n"
 		files["index.html"] = "<meta charset=\"utf-8\"><h1>" + name + " çalışıyor</h1>\n"
+	case "torrent":
+		s = Service{Name: "web", Port: 8000, HostPort: port, RAM: "512m", CPU: 1, Data: []string{"/data"}, Health: "/saglik", Stop: 30}
+		for _, n := range []string{"Dockerfile", "app.py", "index.html"} {
+			b, err := torrentDir.ReadFile("sablon/torrent/" + n)
+			if err != nil {
+				return nil, false
+			}
+			files[n] = string(b)
+		}
 	case "postgres":
 		s.Image, s.Dump = "docker.io/library/postgres:17.12-alpine", "postgres"
 		s.Data, s.Env["POSTGRES_PASSWORD"] = []string{"/var/lib/postgresql/data"}, pass
@@ -45,7 +60,7 @@ func installTemplate(w http.ResponseWriter, r *http.Request) {
 	case exists(filepath.Join(appsDir, name)):
 		fail("bu adda bir uygulama zaten var")
 		return
-	case (kind == "nginx" || kind == "wordpress") && (port < 1024 || port > 65535 || usedPorts()[port]):
+	case (kind == "nginx" || kind == "wordpress" || kind == "torrent") && (port < 1024 || port > 65535 || usedPorts()[port]):
 		fail("1024-65535 arasında boş bir port seç")
 		return
 	case slices.Contains([]string{"postgres", "mariadb"}, kind) && len(pass) < 12:

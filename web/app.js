@@ -929,10 +929,10 @@ async function wordpress() {
 }
 
 for (const b of document.querySelectorAll('[data-tpl]')) b.onclick = async () => {
-  const tip = b.dataset.tpl, web = tip === 'nginx';
+  const tip = b.dataset.tpl, web = tip === 'nginx' || tip === 'torrent';
   if (tip === 'wordpress') return wordpress();
-  const v = await ask(b.textContent + ' kur', web ? 'Sabit sürümlü nginx imajı kullanılır.' : 'Port dışarı açılmaz; diğer uygulamalar “bagli:” ile “db” adından ulaşır.', 'Kur',
-    [['ad', 'Uygulama adı', tip === 'nginx' ? 'site' : tip], ...(web ? [['port', 'Port', '8100', 'number']] : [['parola', 'Veritabanı parolası (en az 12)', '', 'password'], ['parola2', 'Parola tekrar', '', 'password']])]);
+  const v = await ask(b.textContent + ' kur', tip === 'torrent' ? 'Giriş: torrent / torrent. Girişten sonra “Hesap ayarları” bölümünden değiştirin.' : web ? 'Sabit sürümlü nginx imajı kullanılır.' : 'Port dışarı açılmaz; diğer uygulamalar “bagli:” ile “db” adından ulaşır.', 'Kur',
+    [['ad', 'Uygulama adı', tip === 'nginx' ? 'site' : tip], ...(web ? [['port', 'Port', tip === 'torrent' ? '8600' : '8100', 'number']] : [['parola', 'Veritabanı parolası (en az 12)', '', 'password'], ['parola2', 'Parola tekrar', '', 'password']])]);
   if (!v) return;
   if (!web && v.parola !== v.parola2) { toast('Parolalar aynı değil', true); return; }
   if (await verified()) await stream('/api/sablon', new URLSearchParams({tip, ...v}), 'Şablon kurulumu');
